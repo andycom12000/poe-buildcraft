@@ -8,7 +8,7 @@
 
 - **兩種 DPS。** `TotalDPS` 只算擊中，叫「擊中 DPS」；`CombinedDPS` 加上流血和穿刺，叫「合計 DPS」。兩個都報，講明哪個是哪個。
 - **引擎和 PoB 同一版。** 量數字的引擎和使用者的 PoB 不同版時，數字和 PoB 面板對不上。工具發現不一致會停下來，印出換版本的兩行 git 指令；PoB 自動更新之後最常遇到。
-- **存檔裡的 `<PlayerStat>`** 是使用者最後一次在 PoB 存檔時面板上的數字，之後改了設定沒存就對不上。一個近戰 build 的檔，它和引擎重算的合計 DPS、擊中 DPS、EHP、生命完全相同〔實測：2026-12-08，PoB 2.69.0〕。pob MCP 的作者量過一隻施法 build，同一版的引擎和 PoB 視窗差了約 6%（施法速度 10.6 對 10.35），原因沒寫〔資料：pob-mcp 的 `building-character-dossiers` skill〕。所以一張表裡的絕對值和差值各用同一個來源，不把 `<PlayerStat>` 和引擎的數字放在同一列比。
+- **存檔裡的 `<PlayerStat>`** 是使用者最後一次在 PoB 存檔時面板上的數字，之後改了設定沒存就對不上。一個近戰 build 的檔，它和引擎重算的合計 DPS、擊中 DPS、EHP、生命完全相同〔實測：2026-12-08，PoB 2.68 存的檔，用 2.69.0 的引擎重算〕。pob MCP 的作者量過一隻施法 build，同一版的引擎和 PoB 視窗差了約 6%（施法速度 10.6 對 10.35），原因沒寫〔資料：pob-mcp 的 `building-character-dossiers` skill〕。所以一張表裡的絕對值和差值各用同一個來源，不把 `<PlayerStat>` 和引擎的數字放在同一列比。
 - **魔力。** PoB 對付不起魔力的技能照樣算滿 DPS。拿 `ManaCost` 和 `ManaUnreserved` 比（`measure.py` 會查主技能）。被觸發的法術自己付魔力〔資料：Mark_GGG，見 [06](06_來源.md) 第三節〕：把那個法術設成主技能讀它的消耗，再和主技能的加起來。
 - **插槽顏色。** PoB 照寶石在技能組裡的順序對應插槽：第三顆對第三個插槽。同色只給那顆寶石 +10% 品質（規則在 [04](04_版本變更.md) 第一節），所以品質 20% 的寶石放錯色，和品質 0 的放對色量起來一樣〔實測〕。檔裡的插槽顏色來自匯入的資料，不一定和遊戲裡相同。
 - **插槽和連結。** PoB 不數插槽也不數連結，通過檢查的配置不一定塞得進那件裝備。寶石放哪一件，照使用者每一件實際的插槽數、顏色、連結排。
@@ -16,7 +16,7 @@
 - **物理減傷的上限。** PoB 算 EHP 用的那一擊，物理減傷到 90% 就封頂（耐力球多的時候常常到）。這時護甲類的升級只反映在物理最大承傷，EHP 不變甚至略降〔實測〕。評估護甲類升級時，EHP 和物理最大承傷都報，耐力球滿和掉光各量一次。
 - **觸發輔助的等級上限。** PoB 不檢查。受傷時施放 1 級只輔助需求等級 38 以下的技能（熔岩護盾 7 級需求 37、8 級需求 40），PoB 照樣把連著它的 16 級熔岩護盾算成自動施放〔實測〕。說一個技能是自動的之前，對引擎 `Data/Skills/sup_str.lua` 和 `act_str.lua` 裡兩顆寶石的等級需求。
 - **觸發的冷卻是一階一階的。** PoB 把觸發的冷卻往上取到伺服器 tick（0.033 秒）的整數倍〔資料：PoB `Modules/CalcTriggers.lua`、`Modules/Data.lua` 的 `ServerTickTime`〕。冷卻回復要跨過下一階才有用，差一點就是零。評估冷卻回復時換上去量，不照百分比估。
-- **感電、冰緩這類異常狀態的效果。** PoB 只自動套用「必定」造成的來源；靠機率的，要在設定頁勾「Is the enemy Shocked?」並填效果，才算進 DPS〔資料：PoB `Modules/ConfigOptions.lua`，`conditionShockEffect` 的說明〕。所以元素 build 的 DPS 可能少算；攻略也可能把效果填得很高。量之前看設定頁這幾格，報數字時寫出用了多少效果。
+- **感電的效果。** PoB 只自動套用「必定」感電的來源；靠機率的，要在設定頁勾「Is the enemy Shocked?」並填效果，才算進 DPS〔資料：PoB `Modules/ConfigOptions.lua`，`conditionShockEffect` 的說明〕。所以元素 build 的 DPS 可能少算；攻略也可能把效果填得很高。量之前看設定頁這幾格，報數字時寫出用了多少效果。
 - **設定頁的勾選會撐住效果。** 「Are you Fortified?」（`buffFortification`）勾著時，PoB 不管有沒有護體來源都算 20 層護體。拿掉一個技能、輔助或物品之前，查設定頁有沒有替它撐著效果的勾選（`buff…`、`condition…`、`use…Charges` 這類），一起關掉再量。
 - **魔血（Mageblood）。** PoB 一律套用最左邊四瓶魔法功能藥劑，不管藥劑勾不勾。要量沒有它的版本：刪掉腰帶那一行、取消勾選藥劑。`dissect.py` 有「Belt (Mageblood) with every flask off」那一列。
 - **近期使用戰吼次數（# of Warcries Used Recently）。** 攻略的設定算的是每一次按下的戰吼。只有自動戰吼時，是 4 秒 ÷ `IntimidatingCryCooldown` × 自動竭盡的戰吼數。天梯匯出的檔這一欄是空的，等於 0。天賦樹上有訓誡者（Admonisher）時才有影響。
@@ -41,9 +41,9 @@
 - `lua_simulate` 帶星團珠寶的 `itemText` 一律顯示 unchanged，判斷不了星團的替換。星團節點的 id 從 65536 起；描述替換之前和改完之後，各列一次 `build.spec.nodes`（名字、`alloc`），因為改名一個核心天賦可能讓核心天賦換到別的 id。
 - 屬性需求不足，MCP 只有 `lua_simulate` 會報；`measure.py` 每次都查。
 - `lua_load_build` 會套用自動等級。
-- **永恆珠寶。** 引擎要用 zlib 解開永恆珠寶的資料表；解不開時，那顆珠寶算成沒有效果，而且不會報錯。
-  - `measure.py` 這些腳本用 PoB 自己附的 `zlib1.dll`（`tools/lua/bc_headless.lua`），找不到就停下來報錯〔實測：2026-12-08，好戰的信仰。以前的腳本把它算成沒有效果，智慧多算 30 點〕。doctor 的 `zlib` 那一行檢查這件事。
-  - pob MCP 用名字找 `zlib1`，找不找得到看 PATH〔資料：pob-mcp `lua/vanilla_stdio_bridge.lua`〕。找不到時一樣算成沒有效果，載入帶輝煌（Glorious Vanity）的 build 還會清空引擎的 `GloriousVanity.bin`（用 `python tools/rebuild_gv.py` 復原）。帶永恆珠寶的 build，數字用 `measure.py` 量。
+- **永恆珠寶。** 範圍裡的大天賦換成什麼（輝煌連小天賦也是），引擎要用 zlib 解開資料表才查得到；解不開時那些天賦維持原樣，而且不會報錯。不查表的部分照算，例如好戰的信仰把屬性小天賦換成 +10 奉獻（Devotion）〔資料：PoB `Classes/PassiveSpec.lua`〕。
+  - `measure.py` 這些腳本用 PoB 自己附的 `zlib1.dll`（`tools/lua/bc_headless.lua`），找不到就停下來報錯〔實測：2026-12-08，好戰的信仰。以前的腳本沒換掉範圍裡一個 +30 智慧的大天賦，智慧多算 30 點〕。doctor 的 `zlib` 那一行檢查這件事。
+  - pob MCP 用名字找 `zlib1`，找不找得到看 PATH〔資料：pob-mcp `lua/vanilla_stdio_bridge.lua`〕。找不到時一樣查不到表，載入帶輝煌（Glorious Vanity）的 build 還會清空引擎的 `GloriousVanity.bin`（用 `python tools/rebuild_gv.py` 復原）。帶永恆珠寶的 build，數字用 `measure.py` 量。
 - 沒有 MCP 工具能改紋身或符文之結，要改 XML 的 `<Override>`。
 - MCP 的詞綴比對（`classify_item_affixes`，`tools/affixes.mjs` 用它）會把部分工藝台詞綴的前後綴判錯；混合詞綴有兩種讀法時不給空格數。`levers.py` 照詞綴表重數。PoB 的詞綴表不收它不計算的行（例如物品稀有度），那種行「沒有詞綴池」不代表什麼。
 
