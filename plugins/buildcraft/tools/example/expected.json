@@ -1,0 +1,8 @@
+{
+  "pob": "2.69.0",
+  "file": "bc_example.xml",
+  "comb": 5418,
+  "hit": 1925,
+  "ehp": 2828,
+  "note": "Measured with tools/measure.py on the PoB version above. Regenerate with dev/make_example.py, measure again and update this file when a PoB release changes the numbers."
+}

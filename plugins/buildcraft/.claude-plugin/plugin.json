@@ -1,0 +1,13 @@
+{
+  "name": "buildcraft",
+  "version": "0.1.0",
+  "description": "PoE1 buildcraft: design, read and compare builds, expand a reference into an upgrade ladder, check unused power levers. Measures with the Path of Building engine. Windows only.",
+  "author": {
+    "name": "Andy Liu",
+    "url": "https://github.com/andycom12000"
+  },
+  "homepage": "https://github.com/andycom12000/poe-buildcraft",
+  "repository": "https://github.com/andycom12000/poe-buildcraft",
+  "license": "MIT",
+  "keywords": ["path-of-exile", "poe", "path-of-building", "buildcraft"]
+}

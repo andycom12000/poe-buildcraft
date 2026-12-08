@@ -1,0 +1,18 @@
+{
+  "description": "buildcraft: keep the user's PoB build files and PoB's Settings.xml safe from direct edits and whole reads",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Read|Grep|mcp__pob__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": ["-X", "utf8", "${CLAUDE_PLUGIN_ROOT}/tools/hooks/guard.py", "pre"],
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

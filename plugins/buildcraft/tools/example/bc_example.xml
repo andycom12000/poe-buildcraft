@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding>
+<Build level="90" targetVersion="3_0" className="Marauder" ascendClassName="None" mainSocketGroup="1" characterLevelAutoMode="false" bandit="None" viewMode="CALCS"/>
+<Tree activeSpec="1">
+<Spec title="Default" treeVersion="3_30" classId="1" ascendClassId="0" nodes=""/>
+</Tree>
+<Skills activeSkillSet="1">
+<SkillSet id="1" title="Default">
+<Skill enabled="true" slot="Weapon 1" mainActiveSkill="1" includeInFullDPS="true">
+<Gem nameSpec="Cleave" level="20" quality="20" enabled="true"/>
+<Gem nameSpec="Melee Physical Damage" level="20" quality="20" enabled="true"/>
+<Gem nameSpec="Chance to Bleed" level="20" quality="0" enabled="true"/>
+<Gem nameSpec="Impale" level="20" quality="0" enabled="true"/>
+<Gem nameSpec="Brutality" level="20" quality="0" enabled="true"/>
+<Gem nameSpec="Fortify" level="20" quality="0" enabled="true"/>
+</Skill>
+</SkillSet>
+</Skills>
+<Items activeItemSet="1">
+<Item id="1">
+Rarity: RARE
+Example Edge
+Vaal Axe
+Item Level: 84
+Quality: 20
+Sockets: R-R-R-R-R-R
+LevelReq: 64
+Implicits: 1
+25% chance to Maim on Hit
+Adds 25 to 50 Physical Damage
+170% increased Physical Damage
+15% increased Attack Speed
++35% to Global Critical Strike Multiplier
+</Item>
+<Item id="2">
+Rarity: RARE
+Example Shell
+Astral Plate
+Item Level: 84
+Quality: 20
+LevelReq: 62
+Implicits: 1
++10% to all Elemental Resistances
++110 to maximum Life
++45% to Fire Resistance
++45% to Cold Resistance
++45% to Lightning Resistance
+</Item>
+<Item id="3">
+Rarity: RARE
+Example Charm
+Onyx Amulet
+Item Level: 84
+LevelReq: 60
+Implicits: 1
++16 to all Attributes
++60 to Strength
++60 to Dexterity
++70 to maximum Life
+</Item>
+<Item id="4">
+Rarity: RARE
+Example Loop
+Two-Stone Ring
+Item Level: 84
+LevelReq: 60
+Implicits: 1
++16% to Fire and Cold Resistances
++45% to Fire Resistance
++40 to Strength
++60 to maximum Life
+</Item>
+<Item id="5">
+Rarity: RARE
+Example Band
+Two-Stone Ring
+Item Level: 84
+LevelReq: 60
+Implicits: 1
++16% to Cold and Lightning Resistances
++45% to Lightning Resistance
++30 to Strength
++60 to maximum Life
+</Item>
+<Item id="6">
+Rarity: RARE
+Example Cord
+Leather Belt
+Item Level: 84
+LevelReq: 60
+Implicits: 1
++35 to maximum Life
++50 to Strength
++40% to Fire Resistance
++48% to Cold Resistance
++40% to Lightning Resistance
+</Item>
+<ItemSet id="1" title="Default">
+<Slot name="Weapon 1" itemId="1"/>
+<Slot name="Body Armour" itemId="2"/>
+<Slot name="Amulet" itemId="3"/>
+<Slot name="Ring 1" itemId="4"/>
+<Slot name="Ring 2" itemId="5"/>
+<Slot name="Belt" itemId="6"/>
+</ItemSet>
+</Items>
+<Config activeConfigSet="1">
+<ConfigSet id="1" title="Default">
+<Input name="enemyIsBoss" string="Pinnacle"/>
+</ConfigSet>
+</Config>
+</PathOfBuilding>
