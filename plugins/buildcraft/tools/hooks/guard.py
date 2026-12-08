@@ -12,6 +12,8 @@ refuses a build PoB has open and backs up what it replaces:
   - a pob MCP tool that writes a build file over one that is not this project's: lua_save_build onto an existing file
     (with or without overwrite: the MCP also replaces the file it has loaded), save_tree, set_build_notes,
     restore_snapshot, and export_build with overwrite
+  - a pob MCP tool that makes a folder inside the Builds folder (PoB's build list shows it): snapshot_build,
+    save_config_preset, and export_build to anywhere but output_directory "."
 It also blocks reading the PoB GUI's Settings.xml whole (Read, Grep, or cat/type/Get-Content and the like in a shell):
 it holds the account's session token; change it with a targeted replacement only.
 Shell commands are matched by text, so a script that opens the file itself is not caught; a > inside quotes or a
@@ -301,6 +303,16 @@ def mcp_verdict(name, args, builds):
     if name == 'export_build' and args.get('overwrite') and users(args.get('output_name') or ''):
         return ('export_build with overwrite on %s, which is not one of this project\'s files: export under a new '
                 'name' % args.get('output_name'))
+    # these make a folder inside the Builds folder, and PoB's build list shows every folder there, dotted ones too
+    # (Modules/BuildListHelpers.lua): snapshots go to .pob-mcp/snapshots, presets to .pob-mcp-presets, exports to
+    # .pob-mcp/exports unless output_directory names another
+    if name in ('snapshot_build', 'save_config_preset'):
+        return ('%s makes a folder inside the PoB Builds folder, which then shows in PoB\'s build list: save a copy '
+                'under a new name starting with %s instead' % (name, OWN_PREFIXES[0]))
+    if name == 'export_build' and (args.get('output_directory') or '').replace('\\', '/').rstrip('/') != '.':
+        return ('export_build without output_directory "." writes into a folder inside the PoB Builds folder, which '
+                'then shows in PoB\'s build list: pass output_directory "." and a name starting with %s'
+                % OWN_PREFIXES[0])
     return None
 
 

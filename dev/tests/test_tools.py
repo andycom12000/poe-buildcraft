@@ -578,7 +578,14 @@ class Hook(unittest.TestCase):
                 self.assertIsNone(v(tool, {'build_name': 'bc_plan.xml'}), tool)
             self.assertIsNotNone(v('export_build', {'build_name': 'bc_a.xml', 'output_name': 'Me', 'overwrite': True,
                                                     'output_directory': '.'}))
-            self.assertIsNone(v('export_build', {'build_name': 'Me.xml', 'output_name': 'bc_copy'}))
+            self.assertIsNone(v('export_build', {'build_name': 'Me.xml', 'output_name': 'bc_copy',
+                                                 'output_directory': '.'}))
+            # 2026-12-08: these make a folder inside the Builds folder, which PoB's build list shows
+            self.assertIsNotNone(v('export_build', {'build_name': 'Me.xml', 'output_name': 'bc_copy'}))
+            self.assertIsNotNone(v('export_build', {'build_name': 'Me.xml', 'output_name': 'bc_copy',
+                                                    'output_directory': 'variants'}))
+            self.assertIsNotNone(v('snapshot_build', {'build_name': 'bc_plan.xml'}))
+            self.assertIsNotNone(v('save_config_preset', {'name': 'uber'}))
             self.assertIsNone(v('lua_load_build', {'build_name': 'Me.xml'}))
             self.assertIsNone(v('get_build_stats', {'build_name': 'Me.xml'}))
         finally:

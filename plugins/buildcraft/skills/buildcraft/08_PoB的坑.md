@@ -33,6 +33,7 @@
 - MCP 不比對引擎和 PoB 的版本（腳本會）。引用從 MCP 拿到的數字之前，自己比一次兩邊的 `manifest.xml`。
 - **Builds 的路徑有非英文字時（例如 Windows 帳號名是中文），`lua_save_build` 存不了檔**，回 `Illegal byte sequence`；匯入本身成功〔實測〕。改法：抓 `https://pobb.in/<id>/raw` 的代碼，base64url 解開再 zlib 解壓成 XML，用 `tools/pobxml.py` 的 `write_build` 存成新檔。`measure.py` 這些腳本在這種路徑下照常能用〔實測：路徑含中文的乾淨安裝〕。
 - hook 會擋 MCP 寫到使用者自己的檔：`lua_save_build` 存回已經存在的檔（MCP 存回它載入的那個檔不需要 `overwrite`）、`save_tree`、`set_build_notes`、`restore_snapshot`。要改就先存成 `bc_` 開頭的新檔，在新檔上改。
+- hook 也擋在 Builds 資料夾裡開子資料夾的工具：`snapshot_build`（`.pob-mcp/snapshots`）、`save_config_preset`（`.pob-mcp-presets`）、`output_directory` 不是 `"."` 的 `export_build`（`.pob-mcp/exports`）。PoB 的 build 清單會列出 Builds 底下每一個資料夾，點開頭的也列〔資料：PoB `Modules/BuildListHelpers.lua`〕。已經有這些資料夾時，告訴使用者，刪不刪由他決定。
 - `batch_modify` 的 `set_flask_active` 和 `toggle_flask` 回報成功，數字卻不變。`lua_simulate` 的 `toggleFlask` 對一瓶有效；多瓶就改 XML。
 - `lua_simulate` 帶星團珠寶的 `itemText` 一律顯示 unchanged，判斷不了星團的替換。星團節點的 id 從 65536 起；描述替換之前和改完之後，各列一次 `build.spec.nodes`（名字、`alloc`），因為改名一個核心天賦可能讓核心天賦換到別的 id。
 - 屬性需求不足，MCP 只有 `lua_simulate` 會報；`measure.py` 每次都查。
