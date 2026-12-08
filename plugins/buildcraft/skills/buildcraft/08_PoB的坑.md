@@ -41,8 +41,8 @@
 - `lua_simulate` 帶星團珠寶的 `itemText` 一律顯示 unchanged，判斷不了星團的替換。星團節點的 id 從 65536 起；描述替換之前和改完之後，各列一次 `build.spec.nodes`（名字、`alloc`），因為改名一個核心天賦可能讓核心天賦換到別的 id。
 - 屬性需求不足，MCP 只有 `lua_simulate` 會報；`measure.py` 每次都查。
 - `lua_load_build` 會套用自動等級。
-- **永恆珠寶。** 範圍裡的大天賦換成什麼（輝煌連小天賦也是），引擎要用 zlib 解開資料表才查得到；解不開時那些天賦維持原樣，而且不會報錯。不查表的部分照算，例如好戰的信仰把屬性小天賦換成 +10 奉獻（Devotion）〔資料：PoB `Classes/PassiveSpec.lua`〕。
-  - `measure.py` 這些腳本用 PoB 自己附的 `zlib1.dll`（`tools/lua/bc_headless.lua`），找不到就停下來報錯〔實測：2026-12-08，好戰的信仰。以前的腳本沒換掉範圍裡一個 +30 智慧的大天賦，智慧多算 30 點〕。doctor 的 `zlib` 那一行檢查這件事。
+- **永恆珠寶。** 範圍裡的天賦換成什麼，引擎要用 zlib 解開資料表才查得到：大天賦都要查，輝煌連小天賦也查，PoB 標 Abyss 的五種每一個改動都查。解不開時那些天賦維持原樣，計算照常跑完，不會停下來。不查表的部分照算，例如激進的信仰把屬性小天賦換成 +10 奉獻〔資料：PoB `Classes/PassiveSpec.lua`〕。
+  - `measure.py` 這些腳本用 PoB 自己附的 `zlib1.dll`（`tools/lua/bc_headless.lua`），找不到就停下來報錯〔實測：2026-12-08，激進的信仰。以前的腳本沒換掉範圍裡一個 +30 智慧的大天賦，智慧多算 30 點〕。doctor 的 `zlib` 那一行檢查這件事。
   - pob MCP 用名字找 `zlib1`，找不找得到看 PATH〔資料：pob-mcp `lua/vanilla_stdio_bridge.lua`〕。找不到時一樣查不到表，載入帶輝煌（Glorious Vanity）的 build 還會清空引擎的 `GloriousVanity.bin`（用 `python tools/rebuild_gv.py` 復原）。帶永恆珠寶的 build，數字用 `measure.py` 量。
 - 沒有 MCP 工具能改紋身或符文之結，要改 XML 的 `<Override>`。
 - MCP 的詞綴比對（`classify_item_affixes`，`tools/affixes.mjs` 用它）會把部分工藝台詞綴的前後綴判錯；混合詞綴有兩種讀法時不給空格數。`levers.py` 照詞綴表重數。PoB 的詞綴表不收它不計算的行（例如物品稀有度），那種行「沒有詞綴池」不代表什麼。
