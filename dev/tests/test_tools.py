@@ -187,6 +187,40 @@ class Versions(unittest.TestCase):
                 os.environ['POB_VERSION_MISMATCH_OK'] = old
 
 
+class TimelessTables(unittest.TestCase):
+    # 2026-12-08: the headless Inflate returns "", so every table but a prepared .bin loaded empty and the jewel
+    # silently did nothing; bc_headless.lua unpacks with zlib and reads only the .bin files fresh_tables names
+
+    def test_fresh_tables(self):
+        d = tempfile.mkdtemp()
+        try:
+            def touch(name, data=b'x', when=1000):
+                p = os.path.join(d, name)
+                open(p, 'wb').write(data)
+                os.utime(p, (when, when))
+            touch('Fresh.zip', when=1000)
+            touch('Fresh.bin', when=2000)
+            touch('Stale.zip.part0', when=1000)
+            touch('Stale.zip.part1', when=3000)          # a later part is newer than the .bin
+            touch('Stale.bin', when=2000)
+            touch('Empty.zip', when=1000)
+            touch('Empty.bin', data=b'', when=2000)
+            touch('Orphan.bin', when=2000)               # no compressed source: nothing says it is current
+            self.assertEqual(E.fresh_tables(d), ['Fresh'])
+        finally:
+            shutil.rmtree(d)
+
+    def test_every_script_loads_bc_headless(self):
+        lua = os.path.join(TOOLS, 'lua')
+        for f in sorted(os.listdir(lua)):
+            if not f.endswith('.lua') or f == 'bc_headless.lua':
+                continue
+            text = open(os.path.join(lua, f), encoding='utf-8').read()
+            if 'HeadlessWrapper.lua' in text:
+                self.assertIn('runfile("HeadlessWrapper.lua")\nrequire("bc_headless")\n', text.replace('\r\n', '\n'), f)
+                self.assertNotIn('function NewFileSearch', text, f)
+
+
 class LoadoutLevel(unittest.TestCase):
     def test_title_level(self):
         self.assertEqual(M.title_level('P4 Lv95 chaos res nodes and Stamina'), 95)

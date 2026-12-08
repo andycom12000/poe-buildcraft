@@ -11,19 +11,7 @@ local function runfile(path)
 end
 dofile = runfile
 runfile("HeadlessWrapper.lua")
-function NewFileSearch(path)
-  if path:match("%.bin$") then
-    local f = io.open(path, "rb")
-    if f then
-      local size = f:seek("end")
-      f:close()
-      if size > 0 then
-        return { GetFileName = function() return path end, GetFileModifiedTime = function() return 2e9 end }
-      end
-    end
-  end
-  return nil
-end
+require("bc_headless")
 local fh = io.open(buildsDir .. "/" .. file, "rb")
 local xml = fh:read("*a"); fh:close()
 loadBuildFromXML(xml, file)

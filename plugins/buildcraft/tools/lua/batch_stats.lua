@@ -2,7 +2,7 @@
 -- A file is an absolute path or a name relative to <builds_dir>.
 -- Prints one "STAT <tag> key=value ..." line and one "WARCRY <tag> ..." line per build file.
 -- Differences from a bare loadBuildFromXML loop:
---   * timeless jewels work (NewFileSearch override below),
+--   * timeless jewels work (bc_headless.lua),
 --   * a file saved with level on Auto is recalculated at the level its passive points imply,
 --   * a build that hits itself (Echoes of Creation) is measured a second time with endurance
 --     charges switched off: selfHitOff / spdOff / leechOff / endOff are that worst case.
@@ -17,21 +17,7 @@ local function runfile(path)
 end
 dofile = runfile
 runfile("HeadlessWrapper.lua")
--- The headless engine has no zlib Inflate, so timeless jewel tables must come from a prepared .bin
--- (made with Python: zlib.decompress of the .zip / joined .zip.partN). Report such a .bin as up to date.
-function NewFileSearch(path)
-  if path:match("%.bin$") then
-    local f = io.open(path, "rb")
-    if f then
-      local size = f:seek("end")
-      f:close()
-      if size > 0 then
-        return { GetFileName = function() return path end, GetFileModifiedTime = function() return 2e9 end }
-      end
-    end
-  end
-  return nil
-end
+require("bc_headless")
 local function n(x) return x and string.format("%.0f", x) or "nil" end
 local function f2(x) return x and string.format("%.2f", x) or "nil" end
 local function over(o, e)

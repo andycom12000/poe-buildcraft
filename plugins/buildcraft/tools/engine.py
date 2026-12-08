@@ -1,12 +1,13 @@
 """Run a Lua script from tools/lua inside the PoB engine checkout (headless)."""
 import contextlib
+import glob
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 
-from paths import BUILDS, ENGINE_SRC, EXTRA_PATHS, GUI_DIR, GV_BIN, GV_MIN, LUAJIT, TOOLS
+from paths import BUILDS, ENGINE_SRC, EXTRA_PATHS, GUI_DIR, GV_BIN, GV_MIN, LUAJIT, TIMELESS_DIR, TOOLS, ZLIB
 
 ENGINE_CHECKOUT = os.path.dirname(ENGINE_SRC)
 VERSION_RE = re.compile(r'<Version\b[^>]*?\bnumber="([^"]+)"')
@@ -91,23 +92,42 @@ def lua_script(script):
     raise FileNotFoundError("no Lua script %s in tools/lua or a project pythonpath folder's lua/" % script)
 
 
+def fresh_tables(folder=TIMELESS_DIR):
+    """Names of the timeless jewel tables whose unpacked .bin PoB can read as it is: not empty, and newer than the
+    compressed source it came from (NAME.zip or NAME.zip.part0, part1 ...). A stale or empty one is unpacked again."""
+    names = []
+    for b in sorted(glob.glob(os.path.join(folder, '*.bin'))):
+        name = os.path.basename(b)[:-len('.bin')]
+        sources = glob.glob(os.path.join(folder, name + '.zip')) + glob.glob(os.path.join(folder, name + '.zip.part*'))
+        if sources and os.path.getsize(b) > 0 and os.path.getmtime(b) > max(os.path.getmtime(s) for s in sources):
+            names.append(name)
+    return names
+
+
 def run_lua(script, args, timeout=900):
     """Run tools/lua/<script> with the engine's src as working directory (the scripts load HeadlessWrapper.lua
-    relative to it). Returns stdout + stderr as text, with a WARN line first when the engine and GUI versions
-    differ and POB_VERSION_MISMATCH_OK=1. Raises if the versions differ otherwise, or if the timeless-jewel
-    table was damaged by the run."""
+    relative to it, then bc_headless.lua). Returns stdout + stderr as text, with a WARN line first when the engine
+    and GUI versions differ and POB_VERSION_MISMATCH_OK=1. Raises if the versions differ otherwise, if a timeless
+    jewel table could not be unpacked (no zlib1.dll), or if the Glorious Vanity table was damaged by the run."""
     warn = version_check(engine_version(), gui_version())
     before = gv_size()
     if before < GV_MIN:
         raise RuntimeError("GloriousVanity.bin is missing or %d bytes: run python tools/rebuild_gv.py" % before)
     env = dict(os.environ)
-    env["LUA_PATH"] = "../runtime/lua/?.lua;../runtime/lua/?/init.lua;;"
+    env["LUA_PATH"] = "../runtime/lua/?.lua;../runtime/lua/?/init.lua;%s/?.lua;;" % os.path.join(
+        TOOLS, "lua").replace("\\", "/")
     env["LUA_CPATH"] = "../runtime/?.dll;;"
+    env["BC_ZLIB"] = ZLIB if os.path.isfile(ZLIB) else ""
+    env["BC_FRESH_BIN"] = ",".join(fresh_tables())
     p = subprocess.run([LUAJIT, lua_script(script)] + [str(a) for a in args], cwd=ENGINE_SRC, env=env,
                        capture_output=True, timeout=timeout)
     out = p.stdout.decode("utf-8", "replace") + p.stderr.decode("utf-8", "replace")
+    fail = [line for line in out.splitlines() if line.startswith("BC_FAIL")]
+    if fail:
+        raise RuntimeError("%s. The numbers would leave out the timeless jewel. PoB keeps zlib1.dll next to its exe: "
+                           "check that %s exists (pob_gui in buildcraft.json is PoB's install folder)" % (fail[0], ZLIB))
     size = gv_size()
-    if size != before:
+    if size < GV_MIN:
         raise RuntimeError("GloriousVanity.bin went from %d to %d bytes during the run: run python tools/rebuild_gv.py"
                            % (before, size))
     return warn + out

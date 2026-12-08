@@ -1,10 +1,11 @@
-"""Rebuild GloriousVanity.bin for the headless engine (it has no zlib Inflate of its own).
+"""Rebuild GloriousVanity.bin for the headless engine with Python's zlib.
 
 usage: python tools/rebuild_gv.py [out path]     default: the engine's own GloriousVanity.bin
 
 Run it once after cloning the engine (a fresh clone has only the compressed parts), and when engine.run_lua reports
-that the file is missing or changed size (a script without the NewFileSearch override, or the pob MCP, loaded a build
-with a Glorious Vanity and emptied it).
+that the file is missing or emptied (a run without zlib, a Lua script without tools/lua/bc_headless.lua, or the pob
+MCP without zlib loaded a build with a Glorious Vanity). The other timeless jewel tables are unpacked by the scripts
+themselves (bc_headless.lua).
 """
 import glob
 import os

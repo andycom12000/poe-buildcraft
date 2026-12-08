@@ -64,8 +64,12 @@ def plan_path():
     return PLAN
 
 
-# The headless engine empties this file when a build with a Glorious Vanity is loaded by a script that lacks the
-# NewFileSearch override, and a fresh clone has only its compressed parts. engine.run_lua checks it before and after
-# every run; tools/rebuild_gv.py rebuilds it from the parts.
-GV_BIN = ENGINE_SRC + "/Data/TimelessJewelData/GloriousVanity.bin"
+# Timeless jewel tables. PoB ships them compressed and unpacks one into a .bin next to it the first time a build needs
+# it; the headless engine can only do that through zlib (tools/lua/bc_headless.lua), using the zlib1.dll PoB ships
+# next to its exe. A fresh clone has only the compressed Glorious Vanity parts: tools/rebuild_gv.py unpacks them, and
+# engine.run_lua checks that table before and after every run (a run without zlib, or the pob MCP without zlib,
+# empties it).
+TIMELESS_DIR = ENGINE_SRC + "/Data/TimelessJewelData"
+GV_BIN = TIMELESS_DIR + "/GloriousVanity.bin"
 GV_MIN = 10 * 1024 * 1024       # the real table is about 50 MB; an emptied or missing one is far below this
+ZLIB = GUI_DIR + "/zlib1.dll"

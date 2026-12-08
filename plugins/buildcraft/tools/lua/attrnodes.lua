@@ -9,6 +9,7 @@ local function runfile(path)
 end
 dofile = runfile
 runfile("HeadlessWrapper.lua")
+require("bc_headless")
 local fh = io.open(buildsDir .. "/" .. file, "rb")
 local xml = fh:read("*a"); fh:close()
 loadBuildFromXML(xml, file)

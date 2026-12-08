@@ -14,6 +14,8 @@ Prints one line per check, PASS / WARN / FAIL with what to do, and exits 1 when 
   luajit      POB_CMD runs (luajit -v) and can parse every Lua file of the engine
   version     engine and GUI are the same PoB version (else the two git commands that fix it)
   gv          the engine's GloriousVanity.bin is rebuilt (else: python tools/rebuild_gv.py)
+  zlib        LuaJIT loads the zlib1.dll next to PoB's exe, which unpacks the other timeless jewel tables (else a
+              build with one of those jewels stops with an error)
   example     the plugin's example build measures the numbers in tools/example/expected.json
 """
 import glob
@@ -150,6 +152,7 @@ def check_version_and_gv():
     except RuntimeError as e:
         report('FAIL', 'version', str(e).replace('\n', ' | '))
         same = False
+    check_zlib()
     size = engine.gv_size()
     from paths import GV_MIN
     if size >= GV_MIN:
@@ -157,6 +160,23 @@ def check_version_and_gv():
         return same, ev
     report('FAIL', 'gv', 'GloriousVanity.bin is missing or %d bytes: run python tools/rebuild_gv.py' % size)
     return False, ev
+
+
+def check_zlib():
+    from paths import LUAJIT, ZLIB
+    target = ZLIB if os.path.isfile(ZLIB) else 'zlib1'
+    try:
+        p = subprocess.run([LUAJIT, '-e', "io.write(pcall(require('ffi').load, [[%s]]) and 'ok' or 'no')" % target],
+                           capture_output=True, timeout=60)
+        ok = p.stdout.decode('utf-8', 'replace').strip() == 'ok'
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    if ok:
+        report('PASS', 'zlib', '%s loads: every timeless jewel can be measured' % target)
+    else:
+        report('WARN', 'zlib', 'no zlib1.dll loads (looked for %s, then zlib1 by name): a build with a timeless jewel '
+               'other than Glorious Vanity will stop with an error. PoB keeps zlib1.dll next to its exe; set '
+               '"pob_gui" in buildcraft.json to that folder' % ZLIB)
 
 
 def check_example(engine_v):
