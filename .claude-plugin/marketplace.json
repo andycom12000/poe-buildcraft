@@ -1,6 +1,6 @@
 {
   "name": "poe-buildcraft",
-  "description": "Path of Exile 1 buildcraft rules and PoB measuring tools for Claude Code (Traditional Chinese).",
+  "description": "Path of Exile 1 buildcraft rules and PoB measuring tools for Claude Code (Traditional Chinese), plus rules-only Path of Exile 2 guidance.",
   "owner": {
     "name": "Andy Liu",
     "url": "https://github.com/andycom12000"
@@ -9,7 +9,7 @@
     {
       "name": "buildcraft",
       "source": "./plugins/buildcraft",
-      "description": "PoE1 buildcraft: design, read and compare builds, expand a reference into an upgrade ladder, check unused power levers. Measures with the Path of Building engine."
+      "description": "PoE1 buildcraft: design, read and compare builds, expand a reference into an upgrade ladder, check unused power levers. Measures with the Path of Building engine. PoE2: rules only."
     }
   ]
 }

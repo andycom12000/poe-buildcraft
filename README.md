@@ -10,6 +10,8 @@ Path of Exile 1 配裝（buildcraft）的 Claude Code plugin，繁體中文。�
 
 規則照 3.30 賽季寫，近戰攻擊、生命型的 build 最合用。**只支援 Windows。**
 
+**Path of Exile 2（流亡黯道2）只有規則，沒有工具。** 從 0.2.0 起多了一份 PoE2 的規則（`plugins/buildcraft/skills/buildcraft/10_PoE2.md`）：怎麼分辨 PoE1 和 PoE2、兩款同名不同物的東西、搶先體驗的攻略在 1.0 哪裡過期、PoE2 的繁中名詞。它是 1.0 正式版上線前照改版說明寫的。上面那些量數字、查掛單的工具都只認 PoE1；PoE2 的數字要你在 PoB 的 PoE2 版（Path of Building Community (PoE2)）裡改好存檔，Claude 讀存檔裡的數字。
+
 ## 安裝
 
 需要：Windows、Claude Code、已經裝好的 PoB（Path of Building Community）。其他東西（Python、Git、Node、PoB 引擎、LuaJIT、pob MCP）由安裝步驟帶你裝。
