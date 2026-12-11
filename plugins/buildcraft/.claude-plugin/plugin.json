@@ -1,6 +1,6 @@
 {
   "name": "buildcraft",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "PoE1 buildcraft: design, read and compare builds, expand a reference into an upgrade ladder, check unused power levers. Measures with the Path of Building engine. Windows only. PoE2: rules only, no measuring tools.",
   "author": {
     "name": "Andy Liu",
