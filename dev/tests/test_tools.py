@@ -718,6 +718,30 @@ class TreeVersion(unittest.TestCase):
     def test_folder_name(self):
         self.assertEqual(list(LV.tree_nodes('3_26_ruthless')), [260])
 
+    def test_bloodline_points(self):
+        # a selected bloodline with no point in it is still open; bloodline points count toward the 8
+        folder = os.path.join(LV.ENGINE_SRC, 'TreeData', '3_26')    # setUp writes it again for the next test
+        os.makedirs(folder, exist_ok=True)
+        rows = ['\n\t\t[%d] = {\n\t\t\t["ascendancyName"] = "Berserker",\n\t\t},\n' % n for n in range(1, 9)]
+        rows.append('\n\t\t[20] = {\n\t\t\t["ascendancyName"] = "Oshabi",\n\t\t\t["isAscendancyStart"] = true,\n'
+                    '\t\t\t["isBloodline"] = true,\n\t\t},\n')
+        rows += ['\n\t\t[%d] = {\n\t\t\t["ascendancyName"] = "Oshabi",\n\t\t\t["isBloodline"] = true,\n\t\t},\n' % n
+                 for n in (21, 22)]
+        with open(os.path.join(folder, 'tree.lua'), 'w', encoding='utf-8') as f:
+            f.write(''.join(rows))
+        LV.tree_nodes.cache_clear()
+
+        class B:
+            def __init__(self, nodes, cid):
+                self.nodes = set(nodes)
+                self.sattr = {'treeVersion': '3_26', 'secondaryAscendClassId': cid}
+        none = B(range(1, 9), '13')
+        self.assertEqual(LV.d_bloodline(none)[0][0], 'OPEN')
+        self.assertEqual(LV.d_ascendancy(none)[0][0], 'USED')
+        six_two = B([1, 2, 3, 4, 5, 6, 20, 21, 22], '5')
+        self.assertEqual(LV.d_bloodline(six_two), [('USED', 'tree', 'Oshabi 2 point(s)')])
+        self.assertEqual(LV.d_ascendancy(six_two), [('USED', 'ascendancy', '8 of 8 points, 2 of them in a bloodline')])
+
     def test_path_is_not_followed(self):
         for evil in (self.outside, self.outside.replace('\\', '/'), '../../../' + os.path.basename(self.outside),
                      '//attacker.example/share'):

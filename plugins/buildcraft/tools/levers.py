@@ -764,22 +764,28 @@ def d_runegraft(b):
 
 
 def d_ascendancy(b):
+    # a bloodline spends the same 8 points: 6 class points plus 2 bloodline points is a full ascendancy
     t = tree_nodes(b.sattr.get('treeVersion'))
-    pts = collections.Counter(t[x]['asc'] for x in b.nodes
-                              if t.get(x, {}).get('asc') and not t[x]['start'] and not t[x]['bloodline'])
-    n = pts.most_common(1)[0][1] if pts else 0
-    return [('USED' if n >= 8 else 'OPEN', 'ascendancy', '%d of 8 points' % n)]
+    picked = [x for x in b.nodes if t.get(x, {}).get('asc') and not t[x]['start']]
+    pts = collections.Counter(t[x]['asc'] for x in picked if not t[x]['bloodline'])
+    blood = sum(1 for x in picked if t[x]['bloodline'])
+    n = (pts.most_common(1)[0][1] if pts else 0) + blood
+    return [('USED' if n >= 8 else 'OPEN', 'ascendancy',
+             '%d of 8 points' % n + (', %d of them in a bloodline' % blood if blood else ''))]
 
 
 def d_bloodline(b):
-    v = b.sattr.get('secondaryAscendClassId')
-    if v not in (None, '', '0', 'nil'):
-        return [('USED', 'tree', 'class id ' + v)]
     # older files allocate bloodline nodes without the class id, sometimes on a tree version that has no such node
     for t in (tree_nodes(b.sattr.get('treeVersion')), tree_nodes(None)):
-        got = sorted({t[x]['asc'] for x in b.nodes if t.get(x, {}).get('bloodline')})
+        got = collections.Counter(t[x]['asc'] for x in b.nodes
+                                  if t.get(x, {}).get('bloodline') and not t[x]['start'])
         if got:
-            return [('USED', 'tree', ', '.join(got))]
+            return [('USED', 'tree', ', '.join('%s %d point(s)' % kv for kv in sorted(got.items())))]
+    v = b.sattr.get('secondaryAscendClassId')
+    if v not in (None, '', '0', 'nil'):
+        # a character import or a ladder export can carry a bloodline class id with no
+        # point in it (2026-12-10: 8 of 10 ladder files, and the user's own sync)
+        return [('OPEN', 'tree', 'class id %s selected, no point allocated' % v)]
     return [('OPEN', 'tree', 'none')]
 
 
