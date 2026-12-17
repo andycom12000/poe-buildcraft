@@ -1,0 +1,45 @@
+# poe2opt：PoE2 天賦樹優化器（實驗中）
+
+用 Path of Building（PoE2 版，以下簡稱 PoB2）的引擎，替一份 build 找更好的天賦樹，連兩組武器的天賦點一起算。**還在實驗階段，不隨 plugin 發佈**：plugin 只裝 `plugins/buildcraft/`，這個資料夾不會被裝進去。
+
+## 需要什麼
+
+- 一份 PoB2 的 git checkout：引擎要從它的 `src` 跑。需要改引擎時用 fork，改好的版本放在 fork 的分支上。
+- `luajit.exe`。
+- Python 3.10 以上。
+
+路徑寫在 `poe2opt/local.json`。這個檔案不進 git，因為裡面是本機的路徑：
+
+```json
+{
+  "engine": "<PoB2 checkout>/src",
+  "luajit": "<luajit.exe>",
+  "work": "<放產出和 log 的資料夾>",
+  "fixtures": "<測資資料夾>"
+}
+```
+
+每一項也可以改用環境變數設定：`POE2OPT_ENGINE`、`POE2OPT_LUAJIT`、`POE2OPT_WORK`、`POE2OPT_FIXTURES`。
+
+## 檔案
+
+| 檔案 | 做什麼 |
+|---|---|
+| `lua/opt_worker.lua` | 常駐的 luajit process：載入 build 一次，接著用 JSON 一行一行接收候選天賦樹，回傳數字 |
+| `engine.py` | 啟動 worker，以及多個 worker 平行計算的 `Pool` |
+| `tree.py` | 天賦樹的圖、PoB2 的連通規則（武器組點的路徑）、點數、候選樹和原樹的差異 |
+| `buildxml.py` | 讀寫 build 檔裡的天賦頁，檔案其他部分原樣保留 |
+| `lint.py` | 檢查一棵樹：連通、點數、keystone 不能放武器組、屬性點有沒有選屬性、PoB 解析不了的點；最後由 PoB 自己載入一次，兩邊結果必須一致 |
+| `fixtures.py` | 從多頁的攻略檔切出單頁測資、補昇華點、把指定技能改成只勾第 2 組 |
+
+## 測試
+
+```
+python dev/check_all.py                                   # 不需要 PoB 的部分（dev/tests/test_poe2opt.py）
+python -m unittest discover -s poe2opt/tests              # 需要引擎和測資；沒設定就跳過
+```
+
+## 規則
+
+- 評估一律用 PoB 的一般計算；加速旗標只能拿來粗篩，而且**不能**用在武器組天賦點上：加速模式會沿用第一次呼叫時組好的另一組武器環境，第 2 組點的增減會算錯，連正負號都可能錯。
+- 每個產出的天賦樹都要寫回 build 檔、由 PoB 重新載入跑完整計算，再過一次 lint，才算數。

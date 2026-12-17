@@ -1,0 +1,258 @@
+-- poe2opt worker: holds one PoB2 build in memory and answers commands, one JSON object per line.
+-- Run with the engine's src folder as the working directory:  luajit opt_worker.lua
+-- Every answer is one stdout line starting with "@@J " (PoB prints its own lines to stdout while loading).
+--
+-- Environment
+--   POE2OPT_OVERLAY  optional folder searched before the engine for required modules, so a Modules/CalcPerform.lua
+--                    there replaces the engine's (A/B runs against another version of one module)
+--
+-- Commands (field "cmd")
+--   load   {path}                         load a single-loadout build file; answers the build summary
+--   tree   {}                             every passive node: id, type, name, stats, links, flags
+--   eval   {add, remove, groups, ehp, accel}
+--          add     [[id, mode, attr], ...]  mode 0 shared, 1/2/3 weapon set; attr "Strength"/"Dexterity"/
+--                                         "Intelligence" for an attribute node, or null
+--          remove  [id, ...]               allocated nodes to drop (a node whose mode or attribute changes is in
+--                                         both lists)
+--          groups  [socket group index, ...] one fast calculation per group (the DPS skills)
+--          ehp     compute EHP in the first group's calculation
+--          accel   null, or a table of PoB accelerate flags
+--   full   {groups}                       the GUI's own full calculation of the loaded build, once per group
+--   check  {}                             PoB's own view of the loaded tree: point counts, nodes it cannot reach
+--   keys   {group, pattern}               output fields whose name matches a Lua pattern (exploration)
+--   quit   {}
+local OVERLAY = os.getenv("POE2OPT_OVERLAY")
+-- A git checkout keeps the runtime in ../runtime; a portable install keeps it next to the scripts.
+package.path = ((OVERLAY and OVERLAY ~= "") and (OVERLAY .. "/?.lua;") or "")
+	.. "../runtime/lua/?.lua;../runtime/lua/?/init.lua;lua/?.lua;lua/?/init.lua;" .. package.path
+package.cpath = "../runtime/?.dll;?.dll;" .. package.cpath
+
+local function runfile(path)
+	local h = assert(io.open(path, "rb"))
+	local s = h:read("*a")
+	h:close()
+	if s:sub(1, 1) == "#" then s = "--" .. s end
+	return assert(loadstring(s, "@" .. path))()
+end
+dofile = runfile
+runfile("HeadlessWrapper.lua")
+-- A git checkout runs in dev mode, which saves the build it leaves when another one is loaded.
+__mainObject__.main.disableDevAutoSave = true
+
+local json = require("dkjson")
+local stdout = io.stdout
+
+local function answer(t)
+	stdout:write("@@J ", json.encode(t), "\n")
+	stdout:flush()
+end
+
+local function readFile(path)
+	local h = assert(io.open(path, "rb"))
+	local s = h:read("*a")
+	h:close()
+	return s
+end
+
+local calcFunc
+local variants = { }      -- [id][attr] = a stand-alone copy of an attribute node with that attribute chosen
+
+local OUT_FIELDS = {
+	"CombinedDPS", "TotalDPS", "TotalDot", "IgniteDPS", "TotalEHP", "Life", "LifeUnreserved", "EnergyShield", "Mana",
+	"ManaUnreserved", "ManaRegenRecovery", "ManaPerSecondCost", "ManaCost", "Spirit", "SpiritUnreserved",
+	"Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt", "FireResist", "ColdResist", "LightningResist", "ChaosResist",
+	"Armour", "Evasion", "Speed", "HitChance", "CritChance",
+}
+
+local function pick(out)
+	local r = { }
+	for _, k in ipairs(OUT_FIELDS) do
+		local v = out[k]
+		if type(v) == "number" then r[k] = v end
+	end
+	return r
+end
+
+local function summary()
+	local spec = build.spec
+	local used, asc, _, _, ws1, ws2, ws3 = spec:CountAllocNodes()
+	local alloc, overrides = { }, { }
+	for id, node in pairs(spec.allocNodes) do
+		alloc[#alloc + 1] = { id, node.allocMode or 0 }
+	end
+	for id, node in pairs(spec.hashOverrides or { }) do
+		if node.isAttribute then overrides[tostring(id)] = node.dn end
+	end
+	local groups = { }
+	for i, g in ipairs(build.skillsTab.socketGroupList) do
+		local gem = g.gemList[1]
+		groups[#groups + 1] = {
+			index = i, name = gem and gem.nameSpec or g.label or "?", enabled = g.enabled ~= false,
+			set1 = g.set1 ~= false, set2 = g.set2 ~= false, set3 = g.set3 ~= false,
+			fullDPS = g.includeInFullDPS or false, source = g.source,
+		}
+	end
+	return {
+		className = spec.curClassName, ascendClassName = spec.curAscendClassName, level = build.characterLevel,
+		startNode = spec.curClass and spec.curClass.startNodeId, ascendStartNode = spec.curAscendClass and spec.curAscendClass.startNodeId,
+		counts = { used = used, asc = asc, ws1 = ws1, ws2 = ws2, ws3 = ws3 },
+		alloc = alloc, overrides = overrides, groups = groups, mainSocketGroup = build.mainSocketGroup,
+	}
+end
+
+local function variant(id, attr)
+	variants[id] = variants[id] or { }
+	if variants[id][attr] then return variants[id][attr] end
+	local spec = build.spec
+	local treeNode = spec.tree.nodes[id]
+	assert(treeNode and treeNode.isAttribute, "node " .. id .. " is not an attribute node")
+	local option
+	for _, o in ipairs(treeNode.options) do
+		if o.dn == attr then option = o end
+	end
+	assert(option, "node " .. id .. " has no option " .. tostring(attr))
+	-- Same as PassiveSpec:SwitchAttributeNode, without storing the copy in the spec.
+	local v = copyTableSafe(treeNode, true, true)
+	spec:ReplaceNode(v, option)
+	spec.tree:ProcessStats(v)
+	variants[id][attr] = v
+	return v
+end
+
+local function evaluate(cmd)
+	local spec = build.spec
+	local addNodes, removeNodes, restore = { }, { }, { }
+	for _, id in ipairs(cmd.remove or { }) do
+		local node = spec.allocNodes[id]
+		assert(node, "remove: node " .. id .. " is not allocated")
+		removeNodes[node] = true
+	end
+	for _, a in ipairs(cmd.add or { }) do
+		local id, mode, attr = a[1], a[2] or 0, a[3]
+		local node
+		if attr and attr ~= json.null then
+			local base = spec.allocNodes[id]
+			if base and base.dn == attr then node = base else node = variant(id, attr) end
+		else
+			node = spec.allocNodes[id] or spec.nodes[id]
+		end
+		assert(node, "add: no node " .. id)
+		restore[#restore + 1] = { node, node.allocMode }
+		node.allocMode = mode
+		addNodes[node] = true
+	end
+	local groups = cmd.groups or { build.mainSocketGroup }
+	local accel = cmd.accel ~= json.null and cmd.accel or nil
+	local res = { groups = { } }
+	local ok, err = pcall(function()
+		for i, g in ipairs(groups) do
+			local override = { addNodes = addNodes, removeNodes = removeNodes, mainSocketGroup = g }
+			local skipEHP = not (i == 1 and cmd.ehp)
+			local opts = accel
+			if accel then
+				opts = { }
+				for k, v in pairs(accel) do opts[k] = v end
+				opts.skipEHP = skipEHP
+			end
+			local out = calcFunc(override, false, opts, skipEHP)
+			res.groups[i] = pick(out)
+		end
+	end)
+	for i = #restore, 1, -1 do
+		restore[i][1].allocMode = restore[i][2]
+	end
+	if not ok then error(err, 0) end
+	return res
+end
+
+local function fullCalc(cmd)
+	local res = { groups = { } }
+	local keep = build.mainSocketGroup
+	for i, g in ipairs(cmd.groups or { build.mainSocketGroup }) do
+		build.mainSocketGroup = g
+		build.buildFlag = true
+		runCallback("OnFrame")
+		res.groups[i] = pick(build.calcsTab.mainOutput)
+	end
+	build.mainSocketGroup = keep
+	return res
+end
+
+local function treeDump()
+	local spec = build.spec
+	local nodes = { }
+	for id, node in pairs(spec.nodes) do
+		if spec.tree.nodes[id] then
+			local linked = { }
+			for _, o in ipairs(node.linked or { }) do linked[#linked + 1] = o.id end
+			local options
+			if node.isAttribute and node.options then
+				options = { }
+				for _, o in ipairs(node.options) do options[#options + 1] = o.dn end
+			end
+			nodes[#nodes + 1] = {
+				id = id, type = node.type, dn = node.dn, sd = node.sd or { }, linked = linked,
+				asc = node.ascendancyName, attr = node.isAttribute or nil, options = options,
+				unknown = node.unknown or nil, extra = node.extra or nil, free = node.isFreeAllocate or nil,
+				socket = (node.type == "Socket" or node.containJewelSocket) or nil,
+				unlock = node.unlockConstraint and true or nil,
+			}
+		end
+	end
+	return { nodes = nodes }
+end
+
+local function check()
+	local spec = build.spec
+	local used, asc, _, _, ws1, ws2, ws3 = spec:CountAllocNodes()
+	local unreachable = { }
+	for id, node in pairs(spec.allocNodes) do
+		if node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then
+			local visited = { }
+			local ok = spec:FindStartFromNode(node, visited, node.ascendancyName == nil, node.allocMode or 0)
+			for _, v in ipairs(visited) do v.visited = false end
+			if not ok then unreachable[#unreachable + 1] = id end
+		end
+	end
+	return { counts = { used = used, asc = asc, ws1 = ws1, ws2 = ws2, ws3 = ws3 }, unreachable = unreachable }
+end
+
+local handlers = {
+	load = function(cmd)
+		variants = { }
+		loadBuildFromXML(readFile(cmd.path), cmd.name or "poe2opt")
+		calcFunc = build.calcsTab.calcs.getMiscCalculator(build)
+		return summary()
+	end,
+	tree = treeDump,
+	eval = evaluate,
+	full = fullCalc,
+	check = check,
+	keys = function(cmd)
+		local out = calcFunc({ mainSocketGroup = cmd.group }, false, nil, false)
+		local r = { }
+		for k, v in pairs(out) do
+			if type(v) == "number" and k:match(cmd.pattern or ".") then r[k] = v end
+		end
+		return r
+	end,
+}
+
+answer({ ready = true })
+for line in io.stdin:lines() do
+	local cmd = json.decode(line, 1, json.null)
+	if not cmd or cmd.cmd == "quit" then break end
+	local h = handlers[cmd.cmd]
+	if not h then
+		answer({ error = "unknown command " .. tostring(cmd.cmd) })
+	else
+		local t0 = os.clock()
+		local ok, res = pcall(h, cmd)
+		if ok then
+			res.ms = (os.clock() - t0) * 1000
+			answer(res)
+		else
+			answer({ error = tostring(res) })
+		end
+	end
+end
