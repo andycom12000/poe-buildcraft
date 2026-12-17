@@ -47,6 +47,8 @@
 | `fidelity.py` | 量快速計算和 PoB 完整重算的差距，以及每個加速旗標的誤差 |
 | `identical.py` | 比對兩次 `bench.py`／`keystones.py`／`topdown.py` 的結果 JSON：時間以外全部相同才 exit 0。效能改動前後各跑一次同樣的指令再比 |
 | `compare.py` | 判定兩種做法誰比較好：評估次數差超過 10% 或少於 3 個 seed 就說「不能下結論」，seed 範圍重疊就說「看不出差別」 |
+| `linearity.py` | 線性近似測試（roadmap S0）：從 build 隨機改動 Δ 點，用單點價值相加（絕對值、log 兩種）估計，和 PoB 實際算的比；每個 Δ 輸出排名相關、誤差、估計前 10% 在 PoB 的排名，以及估計成立到多大的 Δ |
+| `suite.py` | 固定的量測基準（roadmap M）：測資 × 從 build／從骨架 × seed，一個指令跑完、輸出一張表；測資清單放在測資資料夾的 `suite.json`；兩種以上做法時每格附 `compare.py` 的判定；有其他 luajit 程序時時間只當參考；每格最好的樹寫檔、lint、重新載入 |
 | `deliver.py` | 把檔案放進使用者的 PoB2 Builds：名字要 `bc_` 開頭、已有同名檔就另存 `_v2`、`_v3`、內容只能 ASCII；每次都記在 `<work>/delivered.tsv` |
 
 ## 測試

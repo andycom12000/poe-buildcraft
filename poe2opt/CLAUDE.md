@@ -6,6 +6,7 @@
 
 - 「A 比 B 好」的結論照 `compare.py` 的判定寫：它會檢查評估次數有沒有對齊、seed 夠不夠，差距在 seed 範圍內時判「看不出差別」。計算量沒對齊時，增加對照組的重啟次數（例如 `topdown.py --baseline-restarts`）再跑。
 - 測資涵蓋 p6、p7、p8，各從 build 和從骨架（`--scratch`）出發。
+- 一個指令跑完：`suite.py --methods A,B`（3 個 seed、每格附 `compare.py` 的判定、計時條件寫在表下）。新做法加進它的 `METHODS`。
 - 代表成品的時間，要在沒有其他 PoB 程序、Windows 節能關掉（`engine.full_speed`，預設就關）時量。其他情況量到的時間，標明條件，只當參考。
 
 已經有兩個結論因為沒照這樣比而被推翻：top-down 的增益，和把節能誤判成別的程式搶 CPU。

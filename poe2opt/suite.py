@@ -1,0 +1,217 @@
+"""The fixed measurement suite (roadmap M): every case x start x seed in one command, one table.
+
+usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch] [--seeds 1,2,3]
+                               [--methods search2] [--edits all] [--restarts 6] [--workers 8] [--out NAME]
+       python poe2opt/suite.py --report RESULT.json
+
+The cases are in a JSON file, by default suite.json in the fixtures folder (local, like the fixtures themselves):
+  {"cases": [{"name": "p7", "build": "<file in the fixtures folder>", "dps": "Spark,Orb of Storms",
+              "objective": "orb", "ws_extra": "2:2"}, ...]}
+Starts: build (the build's tree) and scratch (its skeleton: start nodes, ascendancy and pinned nodes, as
+budget.py --scratch grows it). The edit budget counts from the build; constraints and pins come from the build.
+Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
+only difference between the runs of a cell.
+Methods: search2 (the default search, --restarts, shakes as budget.py sets them for the budget). Others plug into
+METHODS; with two or more, each cell gets compare.py's verdict (same compute, enough seeds, gap beyond the seeds).
+Timing: luajit processes this command did not start are counted before the first run and after the last; when there
+are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
+After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
+Writes <work>/<out>.json (bench.py's run format, so compare.py reads it) and <work>/<out>.md (the table).
+"""
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import compare  # noqa: E402
+
+UNLIMITED = 10 ** 6
+
+
+def shake_for(budget):
+    far = min(budget, 40)
+    return max(3, far * 3 // 10), max(6, far * 6 // 10)
+
+
+def run_search2(ctx, start, seed, a):
+    import search2
+    s = search2.Search2(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
+                        ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
+                        budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.restarts,
+                        shake=shake_for(ctx['budget']), seed=seed, cache={})
+    alloc, attrs, _ = s.run()
+    return s, alloc, attrs
+
+
+METHODS = {'search2': run_search2}
+
+
+def luajit_count():
+    """luajit processes running now (Windows tasklist; elsewhere pgrep). None if it cannot tell."""
+    try:
+        if os.name == 'nt':
+            # bytes: tasklist answers in the console's code page (its "no tasks" line is localized)
+            out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq luajit.exe', '/FO', 'CSV', '/NH'],
+                                 capture_output=True, timeout=30).stdout
+            return sum(1 for line in out.splitlines() if b'luajit.exe' in line.lower())
+        out = subprocess.run(['pgrep', '-c', 'luajit'], capture_output=True, timeout=30).stdout
+        return int(out.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def cells(runs):
+    """{(task, method): [run, ...]} in the order they ran."""
+    out = {}
+    for r in runs:
+        out.setdefault((r['task'], r['algo']), []).append(r)
+    return out
+
+
+def table(doc):
+    runs = doc['runs']
+    lines = ['| case/start | method | build | gain mean [min, max] | best | allowed | evaluations | seconds |',
+             '|---|---|---|---|---|---|---|---|']
+    for (task, m), rs in cells(runs).items():
+        gains = [100.0 * (r['final'] / r['build_value'] - 1) for r in rs]
+        lines.append('| %s | %s | %.0f | %+.2f%% [%+.2f, %+.2f] | %.0f | %d/%d | %.0f | %.1f |' % (
+            task, m, rs[0]['build_value'], statistics.mean(gains), min(gains), max(gains),
+            max(r['final'] for r in rs), sum(1 for r in rs if r['allowed']), len(rs),
+            statistics.mean(r['evals'] for r in rs), statistics.mean(r['seconds'] for r in rs)))
+    t = doc.get('timing') or {}
+    lines.append('')
+    if t.get('valid'):
+        lines.append('Timing: no other luajit process before or after; %d workers.' % doc.get('workers', 0))
+    else:
+        lines.append('Timing: reference only (other luajit processes: before %s, after %s).' % (
+            t.get('before'), t.get('after')))
+    checks = doc.get('checks') or []
+    bad = [c for c in checks if c['lint_errors'] or c['reload_max_rel_diff'] > 1e-6]
+    if checks:
+        lines.append('Best trees checked: %d, %s.' % (len(checks), 'all clean (lint 0, reload 0 difference)' if not bad
+                                                       else 'PROBLEMS: ' + ', '.join(c['cell'] for c in bad)))
+    methods = sorted({r['algo'] for r in runs})
+    if len(methods) > 1:
+        lines.append('')
+        for case, ms in sorted(compare.groups(doc).items()):
+            sums = {m: compare.summary(v) for m, v in ms.items()}
+            names = sorted(sums)
+            for i, x in enumerate(names):
+                for y in names[i + 1:]:
+                    lines.append('- %s, %s vs %s: %s' % (case, x, y, compare.verdict(x, sums[x], y, sums[y])))
+    return '\n'.join(lines)
+
+
+def main():
+    import buildxml
+    import engine as E
+    import lint as L
+    import tree as T
+    from budget import skeleton
+    from fidelity import dps_groups
+    from optimize import check_file
+    from search import Search
+
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--suite', default=None)
+    ap.add_argument('--cases', default=None, help='names from the suite file (default: all)')
+    ap.add_argument('--starts', default='build,scratch')
+    ap.add_argument('--seeds', default='1,2,3')
+    ap.add_argument('--methods', default='search2')
+    ap.add_argument('--edits', default='all', help="edit budget from the build ('all': no limit)")
+    ap.add_argument('--restarts', type=int, default=6)
+    ap.add_argument('--workers', type=int, default=8)
+    ap.add_argument('--out', default='suite')
+    ap.add_argument('--report', default=None, help='print the table of an earlier result')
+    a = ap.parse_args()
+    if a.report:
+        with open(a.report, encoding='utf-8') as f:
+            print(table(json.load(f)))
+        return
+    cfg = E.load_config()
+    with open(a.suite or os.path.join(cfg['fixtures'], 'suite.json'), encoding='utf-8') as f:
+        cases = json.load(f)['cases']
+    if a.cases:
+        want = a.cases.split(',')
+        cases = [c for c in cases if c['name'] in want]
+    starts, seeds, methods = a.starts.split(','), [int(x) for x in a.seeds.split(',')], a.methods.split(',')
+    unknown = [m for m in methods if m not in METHODS] + [s for s in starts if s not in ('build', 'scratch')]
+    if unknown:
+        raise SystemExit('unknown: %s' % ', '.join(unknown))
+    budget = UNLIMITED if a.edits == 'all' else int(a.edits)
+
+    before = luajit_count()
+    t0 = time.time()
+    runs, best, kept = [], {}, {}
+    for case in cases:
+        path = os.path.join(cfg['fixtures'], case['build'])
+        xml = buildxml.load(path)
+        spec = buildxml.active(xml, 'Tree', 'activeSpec') or 1
+        st = buildxml.read_spec(xml, spec)
+        with E.Pool(path, a.workers, cfg) as pool:
+            summ = pool.summary
+            groups = dps_groups(summ, [x.strip() for x in case['dps'].split(',')])
+            tr = T.Tree(pool.workers[0].call('tree')['nodes'], summ['startNode'], summ['ascendStartNode'])
+            lim = L.limits_of(tr, st['alloc'])
+            pool_limits = {p: lim[p] for p in ('shared', 'ws1', 'ws2', 'ws3')}
+            for part in filter(None, case.get('ws_extra', '').split(',')):
+                k, n = part.split(':')
+                pool_limits['shared' if k == '0' else 'ws%s' % k] += int(n)
+            ctx = {'pool': pool, 'tr': tr, 'alloc': st['alloc'], 'attrs': st['attrs'], 'groups': groups,
+                   'objective': case.get('objective', 'orb'), 'budget': budget, 'pool_limits': pool_limits}
+            ref = Search(pool, tr, st['alloc'], st['attrs'], groups, ctx['objective'], 1.0, budget, 7, pool_limits,
+                         log=lambda *_: None)
+            sk = skeleton(tr, st['alloc'], st['attrs'], ref.pinned)
+            for start in starts:
+                for m in methods:
+                    for seed in seeds:
+                        t = time.time()
+                        s, alloc, attrs = METHODS[m](ctx, sk if start == 'scratch' else None, seed, a)
+                        final = s.evaluate([(alloc, attrs)])[0]
+                        r = {'task': '%s/%s' % (case['name'], start), 'algo': m, 'seed': seed,
+                             'final': s.value(final), 'build_value': s.base_value, 'evals': s.evals,
+                             'seconds': round(time.time() - t, 1), 'edits': s.edits(alloc, attrs),
+                             'allowed': not s.limits.broken(final),
+                             'lint_errors': len([f for f in L.structural(tr, alloc, attrs) if f[0] == L.ERROR])}
+                        runs.append(r)
+                        key = (r['task'], m)
+                        if r['allowed'] and (key not in best or r['final'] > best[key]['final']):
+                            best[key] = r
+                            kept[key] = (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits)
+                        print('%-12s %-8s seed %d: %+.2f%%, %d evals, %.1fs%s' % (
+                            r['task'], m, seed, 100.0 * (r['final'] / r['build_value'] - 1), r['evals'],
+                            r['seconds'], '' if r['allowed'] else ' (breaks a constraint)'), flush=True)
+    after = luajit_count()
+    search_seconds = time.time() - t0
+
+    checks = []
+    for key, (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits) in kept.items():
+        out = os.path.join(cfg['work'], '%s_%s_%s_%s.xml' % (a.out, case['name'], key[0].split('/')[1], key[1]))
+        buildxml.save(out, buildxml.write_spec(xml, spec, alloc, attrs, title='poe2opt %s %s' % key))
+        errs, rel = check_file(cfg, tr, out, path, pool_limits, groups, final, log_name='suite_check.log')
+        checks.append({'cell': '%s %s' % key, 'file': os.path.basename(out), 'lint_errors': len(errs),
+                       'reload_max_rel_diff': rel})
+
+    doc = {'suite': [c['name'] for c in cases], 'starts': starts, 'seeds': seeds, 'methods': methods,
+           'edits': a.edits, 'restarts': a.restarts, 'workers': a.workers,
+           'timing': {'before': before, 'after': after, 'valid': before == 0 and after == 0},
+           'search_seconds': round(search_seconds, 1), 'checks': checks, 'runs': runs}
+    with open(os.path.join(cfg['work'], a.out + '.json'), 'w', encoding='utf-8') as f:
+        json.dump(doc, f, ensure_ascii=False, indent=1)
+    text = table(doc)
+    with open(os.path.join(cfg['work'], a.out + '.md'), 'w', encoding='utf-8') as f:
+        f.write(text + '\n')
+    print(text)
+    print('searches %.0f s; wrote %s.json and .md in the work folder' % (search_seconds, a.out))
+
+
+if __name__ == '__main__':
+    for _s in (sys.stdout, sys.stderr):
+        _s.reconfigure(encoding='utf-8')
+    main()
