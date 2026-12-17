@@ -120,7 +120,7 @@ def run_one(pool, tr, st, groups, args, pool_limits, algo, start, budget, seed):
         [round(sec, 2), s.evals, final]]
     return {'algo': algo, 'start_value': start_value, 'final': final, 'evals': s.evals, 'seconds': round(sec, 1),
             'steps': len(steps), 'edits': s.edits(alloc, attrs), 'trajectory': traj,
-            'rounds': getattr(s, 'rounds', None)}
+            'rounds': getattr(s, 'rounds', None), 'timing': {k: round(v, 2) for k, v in s.timing.items()}}
 
 
 def main():
@@ -136,7 +136,8 @@ def main():
     ap.add_argument('--path-len', type=int, default=None)
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--best', type=float, default=None,
-                    help='best value known for the build, reachable within every task\'s budget')
+                    help='a value known to be reachable within every task\'s budget (a tree at most --edits edits '
+                         'from the build), used as a floor for the best value of each task')
     ap.add_argument('--out', default='bc_bench')
     a = ap.parse_args()
     cfg = E.load_config()
@@ -165,9 +166,9 @@ def main():
                     r = run_one(pool, tr, st, groups, a, pool_limits, algo, (alloc, attrs), k + a.edits, seed)
                     r.update(task=task, seed=seed, build_value=ref.base_value)
                     runs.append(r)
-                    print('%-10s seed %d %s: %.0f -> %.0f (%+.2f%% of build) %d evals %.1fs steps %d' % (
+                    print('%-10s seed %d %s: %.0f -> %.0f (%+.2f%% of build) %d evals %.1fs steps %d  %s %s' % (
                         task, seed, algo, r['start_value'], r['final'], (r['final'] / ref.base_value - 1) * 100,
-                        r['evals'], r['seconds'], r['steps']))
+                        r['evals'], r['seconds'], r['steps'], r['timing'], r['rounds'] or ''))
     best = {}
     for r in runs:
         key = (r['task'], r['seed'])

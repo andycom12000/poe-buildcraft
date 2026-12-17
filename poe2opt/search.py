@@ -23,6 +23,7 @@ class Search:
         self.max_edits, self.path_len, self.pool_limits, self.log = max_edits, path_len, pool_limits, log
         self.cache = {}
         self.evals = 0
+        self.timing = {}            # seconds by phase; 'pob' is time spent waiting for evaluations
         self.base = self.evaluate([(self.base_alloc, self.base_attrs)])[0]
         self.limits = O.Limits(self.base, ehp_factor, kind=kind)
         self.base_value = self.value(self.base)
@@ -43,10 +44,15 @@ class Search:
                 add, remove = T.diff(self.base_alloc, self.base_attrs, alloc, attrs)
                 todo.append((k, ('eval', {'add': add, 'remove': remove, 'groups': self.groups, 'ehp': True})))
         if todo:
+            t = time.time()
             for (k, _), r in zip(todo, self.pool.map([t[1] for t in todo])):
                 self.cache[k] = r
             self.evals += len(todo)
+            self.clock('pob', t)
         return [self.cache[k] for k in keys]
+
+    def clock(self, phase, since):
+        self.timing[phase] = self.timing.get(phase, 0.0) + time.time() - since
 
     def value(self, res):
         return O.value(res, self.kind)

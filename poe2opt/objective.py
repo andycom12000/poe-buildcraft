@@ -111,6 +111,24 @@ class Limits:
             out += max(0.0, self.sustain[r] - vec['net' + r]) / self.sustain_scale[r]
         return out
 
+    def missed(self, vec):
+        """The con_vector fields that would bring a missed constraint closer by going up (a Req* field: going down)."""
+        out = []
+        if vec['TotalEHP'] < self.ehp - 1e-6:
+            out.append('TotalEHP')
+        for a, r in ATTRS:
+            if max(0, vec[r] - vec[a]) > self.short[a]:
+                out += [a, r]
+        if vec['SpiritUnreserved'] < self.spirit:
+            out.append('SpiritUnreserved')
+        for r in RESISTS:
+            if vec[r] < self.res[r] - 1e-6:
+                out.append(r)
+        for r in RESOURCES:
+            if vec['net' + r] < self.sustain[r] - 1e-6:
+                out.append('net' + r)
+        return out
+
     def broken(self, res):
         """Names of the constraints this evaluation breaks (empty: allowed)."""
         g = res['groups'][0]

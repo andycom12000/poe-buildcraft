@@ -189,7 +189,7 @@ class Search2(Search):
             dvec = vadd(dvec, e[1])
         return dv, dvec
 
-    def repair(self, a, at, keep, dv, vec, cur_value, allp, cheap):
+    def repair(self, a, at, keep, dv, vec, cur_value, allp, cheap, helps):
         """Add up to `repairs` short paths (any pool, refunded in that pool) that bring the estimate back within the
         constraints. Returns (alloc, attrs, added, removed, objective change, con_vector)."""
         added, removed = [], []
@@ -199,8 +199,13 @@ class Search2(Search):
             counts = self.tr.counts(a)
             here = self.score(dv, vec, cur_value)
             best = None
-            for m2, q, qa, qdv, qvec in allp:
-                if len(q) > self.repair_len or any(v in a for v in q):
+            idx = set()
+            for f in self.limits.missed(vec):
+                idx.update(helps.get(f, ()))
+            for j in sorted(idx):
+                m2, q, qa, qdv, qvec = allp[j]
+                if len(q) > self.repair_len or any(v in a for v in q) or not any(
+                        u in a for u in self.tr.adj[q[0]]):
                     continue
                 r2 = max(0, len(q) - (self.pool_limits[POOL_KEYS[m2]] - counts[POOL_KEYS[m2]]))
                 sc = self.score(dv + qdv - r2 * cheap.get(m2, 0.0), vadd(vec, qvec), cur_value)
@@ -212,6 +217,8 @@ class Search2(Search):
             a2 = dict(a)
             for v in q:
                 a2[v] = m2
+            if self.tr.unreachable(a2):
+                break
             at2 = dict(at)
             at2.update(qa)
             dv2, vec2, rem2 = dv + qdv, vadd(vec, qvec), []
@@ -238,6 +245,11 @@ class Search2(Search):
             for t, path in paths.items():
                 pa = {v: self.best_attr(v, m) for v in path if self.tr.nodes[v].get('attr')}
                 allp.append((m, path, pa) + self.path_eff(path, m, pa))
+        helps = {}          # con_vector field -> the paths in allp that move it the good way (Req*: down)
+        for j, (_, _, _, _, qvec) in enumerate(allp):
+            for f, x in qvec.items():
+                if (x < 0 if f.startswith('Req') else x > 0):
+                    helps.setdefault(f, []).append(j)
         cheap = {}          # value lost by the cheapest one-point refund, per pool
         for m in near:
             pl = self.refund(alloc, attrs, m, 1, set(), 0.0, self.zero_vec, cur_value)
@@ -258,13 +270,13 @@ class Search2(Search):
                 if not pl:
                     continue
                 vec = vadd(vadd(cvec, dvec), pl[3])
-                est.append((self.score(dv + pl[2], vec, cur_value), dv + pl[2], dv, path, pa, dvec, r))
+                est.append((self.score(dv + pl[2], vec, cur_value), dv + pl[2], dv, path, pa, dvec, r, pl))
             # second pass, for the best estimates and for the best ones held back only by the constraints: the refund
             # planned for the tree with the path, then repairs if the constraints are missed
             pick = sorted(est, key=lambda c: -c[0])[:self.refund_top]
             held = sorted((c for c in est if c[0] < c[1] - 1e-9), key=lambda c: -c[1])[:self.repair_top]
             seen = set()
-            for _, _, dv, path, pa, dvec, r in pick + held:
+            for _, _, dv, path, pa, dvec, r, pl in pick + held:
                 if tuple(path) in seen:
                     continue
                 seen.add(tuple(path))
@@ -276,14 +288,21 @@ class Search2(Search):
                 vec = vadd(cvec, dvec)
                 removed = []
                 if r:
-                    rf = self.refund(a, at, m, r, set(path), dv, vec, cur_value)
-                    if not rf:
-                        continue
-                    a, removed, dv, vec = rf
+                    # the refund planned without the path, if the path does not hang on it and the constraints
+                    # stay met (otherwise the refund should favour nodes that give back what the path costs)
+                    a2 = {i: x for i, x in a.items() if i not in pl[1]}
+                    if self.limits.violation(vadd(vec, pl[3])) <= 0 and not self.tr.unreachable(a2):
+                        a, removed, dv, vec = a2, list(pl[1]), dv + pl[2], vadd(vec, pl[3])
+                    else:
+                        rf = self.refund(a, at, m, r, set(path), dv, vec, cur_value)
+                        if not rf:
+                            continue
+                        a, removed, dv, vec = rf
                 at = {i: x for i, x in at.items() if i in a}
                 info = {'move': 'grow', 'mode': m, 'add': list(path), 'remove': removed}
                 if self.limits.violation(vec) > 0:
-                    a, at, fix, fix_rem, dv, vec = self.repair(a, at, set(path), dv, vec, cur_value, allp, cheap)
+                    a, at, fix, fix_rem, dv, vec = self.repair(a, at, set(path), dv, vec, cur_value, allp, cheap,
+                                                               helps)
                     if fix:
                         info.update(add=list(path) + fix, remove=removed + fix_rem, repair=fix)
                 out.append((self.score(dv, vec, cur_value), a, at, info))
@@ -375,13 +394,19 @@ class Search2(Search):
         while True:
             t = time.time()
             self.rounds['grow'] += 1
-            mv = self.choose(self.value(cur), self.grow_moves(alloc, attrs, cur))
+            tg = time.time()
+            moves = self.grow_moves(alloc, attrs, cur)
+            self.clock('grow', tg)
+            mv = self.choose(self.value(cur), moves)
             if not mv and self.stale:
                 self.refresh(alloc, attrs, cur, full=True)
                 continue
             if not mv:
                 self.rounds['kick'] += 1
-                mv = self.choose(self.value(cur), self.kick_moves(alloc, attrs))
+                tk = time.time()
+                moves = self.kick_moves(alloc, attrs)
+                self.clock('kick', tk)
+                mv = self.choose(self.value(cur), moves)
                 if not mv:
                     break
             v, new_alloc, new_attrs, info, res = mv
