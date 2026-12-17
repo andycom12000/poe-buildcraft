@@ -4,7 +4,7 @@ usage: python poe2opt/budget.py BUILD.xml --dps "Spark,Orb of Storms" [--objecti
                                 [--budgets 10,20,30,all] [--restarts 6] [--path-len 7] [--best VALUE]
                                 [--workers 8] [--out NAME]
 
-Each budget's search starts from the last one's tree (which it may keep: the value cannot go down) and counts edits from
+Each budget's search starts from the last one's tree, its restarts shaking it by more changes the larger the budget, (which it may keep: the value cannot go down) and counts edits from
 the build; `all` is no limit, the whole tree within the build's points. One evaluation cache for all of them. --scratch adds a last row: the search
 with no limit from the build's skeleton (its start nodes, ascendancy and pinned nodes: keystones, parse gaps, and what
 connects them), which misses the constraints, so the search first walks back to them.
@@ -90,14 +90,17 @@ def main():
         runs = [(str(b) if b != UNLIMITED else 'all', b) for b in sorted(budgets)]
         if a.scratch:
             runs.append(('scratch', UNLIMITED))
-        for label, b in runs:
+        for n, (label, b) in enumerate(runs):
             t = time.time()
+            # restarts shake the tree as far as the budget allows (3-6 changes at 10 edits), each rung its own seed
+            far = min(b, 40)
+            shake = (max(3, far * 3 // 10), max(6, far * 6 // 10))
             if label == 'scratch':
                 prev = skeleton(tr, st['alloc'], st['attrs'], srch.pinned)
                 print('skeleton: %d nodes (the build %d)' % (len(prev[0]), len(st['alloc'])), flush=True)
             srch = search2.Search2(pool, tr, st['alloc'], st['attrs'], groups, a.objective, a.ehp_factor, b,
                                    a.path_len, pool_limits, log=lambda *_: None, start=prev, budget_from=base_tree,
-                                   restarts=a.restarts, cache=cache)
+                                   restarts=a.restarts, shake=shake, seed=n + 1, cache=cache)
             alloc, attrs, steps = srch.run()
             final = srch.evaluate([(alloc, attrs)])[0]
             prev = (alloc, attrs)
@@ -111,6 +114,7 @@ def main():
                 'alloc': alloc, 'attrs': attrs, 'final': final})
             r = rows[-1]
             r['allowed'] = not srch.limits.broken(final)
+            r['shake'], r['seed'], r['counts'] = shake, n + 1, tr.counts(alloc)
             print('edits <= %-4s %s %.0f (%+.2f%%), EHP %+.2f%%, edits %d, %d evals, %.1fs' % (
                 label, a.objective, r['value'], (r['value'] / srch.base_value - 1) * 100,
                 (r['ehp'] / srch.base['groups'][0]['TotalEHP'] - 1) * 100, r['edits'], srch.evals, r['seconds']),

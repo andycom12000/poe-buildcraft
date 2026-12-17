@@ -272,7 +272,7 @@ class Search2(Search):
             removed += rem2
         return a, at, added, removed, dv, vec
 
-    def grow_moves(self, alloc, attrs, cur):
+    def grow_moves(self, alloc, attrs, cur, mend=False):
         cur_value, cvec = self.value(cur), O.con_vector(cur, self.kind)
         counts = self.tr.counts(alloc)
         out = []
@@ -287,9 +287,9 @@ class Search2(Search):
             for f, x in qvec.items():
                 if (x < 0 if f.startswith('Req') else x > 0):
                     helps.setdefault(f, []).append(j)
-        # on a tree that misses the constraints, paths that only help with them are moves too
+        # mend: on a tree that misses the constraints, paths that only help with them are moves too
         mending = set()
-        for f in self.limits.missed(cvec):
+        for f in (self.limits.missed(cvec) if mend else ()):
             mending.update(helps.get(f, ()))
         R0 = self.tr.removable(alloc)   # once per round; each use below adjusts it
         cheap = {}          # value lost by the cheapest one-point refund, per pool
@@ -365,12 +365,12 @@ class Search2(Search):
                                 {'move': 'attr', 'attr': i, 'to': opt}))
         return out
 
-    def choose(self, cur_value, moves, cur=None):
+    def choose(self, cur_value, moves, cur=None, closer_ok=False):
         """PoB evaluates the best estimates, `verify` at a time; the best allowed improvement of the first batch that
         has one, or None. When the current tree (cur) misses the constraints (a keystone scenario's start, a tree grown
-        from nothing), estimates are measured against its own marked-down score, any allowed tree is an improvement,
-        and if none is allowed the one with the best marked-down score, if better than the current tree's: the search
-        walks towards the constraints a move at a time."""
+        from a skeleton), estimates are measured against its own marked-down score and any allowed tree is an
+        improvement; with closer_ok, if none is allowed, the one with the best marked-down score, if better than the
+        current tree's: the search walks towards the constraints a move at a time."""
         ok = cur is None or not self.limits.broken(cur)
         here = 0.0 if ok else self.score(0.0, O.con_vector(cur, self.kind), cur_value)
         ranked = []
@@ -389,7 +389,7 @@ class Search2(Search):
             for (est, a, at, info), res in zip(batch, self.evaluate([(a, at) for _, a, at, _ in batch])):
                 v = self.value(res)
                 if self.limits.broken(res):
-                    if not ok:
+                    if not ok and closer_ok:
                         sc = self.score(v - cur_value, O.con_vector(res, self.kind), cur_value)
                         if sc > here + 1e-9 and (closer is None or sc > closer[0]):
                             closer = (sc, (v, a, at, dict(info, est=est, closer=True), res))
@@ -477,8 +477,12 @@ class Search2(Search):
             self.rounds['grow'] += 1
             tg = time.time()
             moves = self.grow_moves(alloc, attrs, cur)
-            self.clock('grow', tg)
             mv = self.choose(self.value(cur), moves, cur)
+            if not mv and self.limits.broken(cur):
+                # nothing allowed within a gaining move: moves that only mend, and steps that only get closer
+                moves = self.grow_moves(alloc, attrs, cur, mend=True)
+                mv = self.choose(self.value(cur), moves, cur, closer_ok=True)
+            self.clock('grow', tg)
             if not mv:
                 if refreshed:
                     return alloc, attrs, cur
