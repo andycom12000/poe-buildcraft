@@ -209,6 +209,8 @@ def main():
     ap.add_argument('--scratch', action='store_true', help="start from the build's skeleton (budget.py --scratch)")
     ap.add_argument('--ws-extra', default='', help='extra points per pool, e.g. 2:2')
     ap.add_argument('--baseline', action='store_true', help='also run search2 alone, same budget, shakes and seed')
+    ap.add_argument('--baseline-restarts', type=int, default=None,
+                    help='restarts of the baseline (default --restarts; more to match top-down\'s evaluations)')
     ap.add_argument('--workers', type=int, default=4)
     ap.add_argument('--out', default='topdown')
     a = ap.parse_args()
@@ -244,7 +246,8 @@ def main():
                 far=a.far, targets=a.targets, verify=a.verify, rounds=a.rounds)))
             if a.baseline:
                 runs.append(('search2_s%d' % seed, functools.partial(
-                    search2.Search2, *common, log=lambda *_: None, start=start, budget_from=(st['alloc'], st['attrs']), restarts=a.restarts, shake=shake,
+                    search2.Search2, *common, log=lambda *_: None, start=start, budget_from=(st['alloc'], st['attrs']),
+                    restarts=a.restarts if a.baseline_restarts is None else a.baseline_restarts, shake=shake,
                     seed=seed, cache={})))
         for label, make in runs:
             t = time.time()

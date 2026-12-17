@@ -305,6 +305,50 @@ local handlers = {
 	end,
 	tree = treeDump,
 	eval = evaluate,
+	-- what the build is made of, for mechanics.py: gems (tags, skill types) of the enabled groups, equipped items
+	-- (name, rarity, mod lines) and the active config's inputs
+	mech = function(cmd)
+		local typeName = { }
+		for k, v in pairs(SkillType) do typeName[v] = k end
+		local groups = { }
+		for i, g in ipairs(build.skillsTab.socketGroupList) do
+			local gems = { }
+			for _, gem in ipairs(g.gemList) do
+				local gd = gem.gemData
+				if gd then
+					local tags, types = { }, { }
+					for t, on in pairs(gd.tags or { }) do if on then tags[#tags + 1] = t end end
+					local ge = gd.grantedEffect
+					for t, on in pairs(ge and ge.skillTypes or { }) do
+						if on and typeName[t] then types[#types + 1] = typeName[t] end
+					end
+					gems[#gems + 1] = { name = gem.nameSpec, enabled = gem.enabled ~= false,
+						support = (gd.tags and gd.tags.support) and true or false, tags = tags, types = types }
+				end
+			end
+			groups[#groups + 1] = { index = i, enabled = g.enabled ~= false, gems = gems }
+		end
+		local items = { }
+		for _, slot in ipairs(build.itemsTab.orderedSlots) do
+			local item = slot.selItemId and slot.selItemId ~= 0 and build.itemsTab.items[slot.selItemId]
+			if item then
+				local mods = { }
+				for _, list in ipairs({ item.enchantModLines or { }, item.runeModLines or { }, item.implicitModLines or { },
+						item.explicitModLines or { } }) do
+					for _, ml in ipairs(list) do mods[#mods + 1] = ml.line end
+				end
+				items[#items + 1] = { slot = slot.slotName, title = item.title, base = item.baseName,
+					rarity = item.rarity, mods = mods }
+			end
+		end
+		local config = { }
+		local ct = build.configTab
+		local cs = ct.configSets and ct.configSets[ct.activeConfigSetId]
+		for k, v in pairs((cs and cs.input) or ct.input or { }) do
+			if type(v) ~= "table" then config[k] = v end
+		end
+		return { groups = groups, items = items, config = config }
+	end,
 	full = fullCalc,
 	check = check,
 	keys = function(cmd)
