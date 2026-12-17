@@ -2,19 +2,15 @@
 
 usage: python poe2opt/optimize.py BUILD.xml --dps "Spark,Orb of Storms" [--edits 10] [--objective sum|orb]
                                   [--ehp-factor 1.0] [--workers 8] [--path-len N] [--ws-extra 2:2] [--out NAME]
-                                  [--algo v1|v2]
+                                  [--algo v2|v1]
 
 Each pool keeps its size (shared points, weapon set I points, weapon set II points; --ws-extra 2:2 gives pool 2 two
 more points). Ascendancy nodes stay as they are. Nodes PoB cannot fully parse, and allocated leaves PoB gives no value
 at all, are pinned: the optimizer never removes them, because their worth is outside what PoB measures.
 
-Search, repeated while it finds a better allowed tree within the edit budget:
-  1. what each removable node costs (remove it alone) and what each reachable target brings (add the path to it
-     alone: single frontier nodes, and notables or keystones up to --path-len new nodes away);
-  2. for the best targets, refund the same number of points from the same pool (less any points the pool has
-     spare), cheapest first, and evaluate the whole move; keep the best move that breaks no constraint
-     (objective.Limits);
-  3. when no such move is left: one-for-one swaps and attribute re-choices.
+The search itself is search2.py (v2, the default: single-node effects added up, PoB checks the best estimates,
+repairs for moves that miss a constraint) or search.py (v1: every move evaluated by PoB). Constraints are
+objective.Limits, measured against the loaded build.
 Every evaluation is PoB's plain fast calculation (the accelerate flags are not used); the result is then written to a
 build file, reloaded by PoB, recalculated and linted.
 """
@@ -51,7 +47,7 @@ def main():
     ap.add_argument('--path-len', type=int, default=None, help='longest path to a target (default: v1 4, v2 7)')
     ap.add_argument('--ws-extra', default='', help='POOL:N[,POOL:N] extra points, e.g. 2:2')
     ap.add_argument('--out', default='bc_opt')
-    ap.add_argument('--algo', default='v1', choices=('v1', 'v2'))
+    ap.add_argument('--algo', default='v2', choices=('v1', 'v2'), help='search version (default v2, search2.py)')
     a = ap.parse_args()
     cfg = E.load_config()
     names = [x.strip() for x in a.dps.split(',')]
