@@ -9,6 +9,8 @@ sys.path.insert(0, os.path.join(ROOT, 'poe2opt'))
 import buildxml  # noqa: E402
 import lint  # noqa: E402
 import objective as O  # noqa: E402
+import search  # noqa: E402
+import search2  # noqa: E402
 import tree as T  # noqa: E402
 
 
@@ -226,6 +228,89 @@ class Objective(unittest.TestCase):
     def test_orb_duration_caps_bolts(self):
         # the orbs last 1 s: 3 main casts, 3 bolts per orb
         self.assertAlmostEqual(O.value(self.res(duration=1.0), 'orb'), (3000 + 9000) / 2.5)
+
+    def test_mana_net_over_the_cycle(self):
+        r = self.res()
+        r['groups'][0].update(ManaRegenRecovery=50, ManaPerSecondCost=30)
+        r['groups'][1]['ManaPerSecondCost'] = 60
+        self.assertEqual(O.mana_net(r, 'sum'), 20)
+        # 1.5 s of orbs at 60/s and 2 s of the main skill at 30/s
+        self.assertAlmostEqual(O.mana_net(r, 'orb'), 50 - (60 * 1.5 + 30 * 2) / 3.5)
+
+    def test_same_sees_the_orb_limit(self):
+        self.assertFalse(O.same(self.res(extra=2), self.res(extra=1)))
+        self.assertTrue(O.same(self.res(), self.res()))
+
+    def test_violation(self):
+        base = {'groups': [{'TotalEHP': 1000, 'Str': 10, 'ReqStr': 10, 'Dex': 0, 'ReqDex': 0, 'Int': 100,
+                            'ReqInt': 120, 'SpiritUnreserved': 0, 'FireResist': 75, 'ColdResist': 75,
+                            'LightningResist': 60, 'ManaRegenRecovery': 50, 'ManaPerSecondCost': 40}]}
+        lim = O.Limits(base)
+        vec = O.con_vector(base)
+        self.assertEqual(lim.violation(vec), 0)
+        self.assertEqual(lim.broken(base), [])
+        worse = dict(vec, TotalEHP=900, Int=95, LightningResist=55)
+        # EHP 10% under the floor, Int shortfall 5 points more (per 10), lightning 5 under (per 10)
+        self.assertAlmostEqual(lim.violation(worse), 0.1 + 0.5 + 0.5)
+        # mana: limit min(10, 0) - 5% of 40 = -2, scale 10% of max(cost 40, regen 50) = 5
+        self.assertAlmostEqual(lim.violation(dict(vec, netMana=-4)), 2 / 5)
+        self.assertEqual(lim.violation(dict(vec, netMana=-1)), 0)
+
+    def test_life_cost_up_to_regeneration(self):
+        base = {'groups': [{'TotalEHP': 1000, 'LifeRegenRecovery': 30}]}
+        lim = O.Limits(base)
+        ok = {'groups': [{'TotalEHP': 1000, 'LifeRegenRecovery': 30, 'LifePerSecondCost': 25}]}
+        bad = {'groups': [{'TotalEHP': 1000, 'LifeRegenRecovery': 30, 'LifePerSecondCost': 35}]}
+        self.assertEqual(lim.broken(ok), [])
+        self.assertEqual(lim.broken(bad), ['Life'])
+
+
+class FakePool:
+    """Evaluates a tree as the sum of its nodes' values, the way the worker would answer (differences from the base)."""
+    def __init__(self, base, values):
+        self.base, self.values = base, values
+
+    def map(self, items):
+        out = []
+        for _, q in items:
+            alloc = {i for i in self.base if i not in q['remove']} | {a[0] for a in q['add']}
+            out.append({'groups': [{'CombinedDPS': sum(self.values.get(i, 0) for i in alloc), 'TotalEHP': 100}]})
+        return out
+
+
+#   S1 - a2 - b3 - c4 (notable, 1)          a2 - d5 - e6 (notable, 5) - f7 (notable, 2)
+#   b3 and d5 are the same kind of node (same modKey)
+SEARCH_NODES = [
+    node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 5], mk='a'), node(3, linked=[2, 4], mk='travel'),
+    node(4, 'Notable', [3], mk='c'), node(5, linked=[2, 6], mk='travel'), node(6, 'Notable', [5, 7], mk='e'),
+    node(7, 'Notable', [6], mk='f'),
+]
+SEARCH_VALUES = {4: 1, 6: 5, 7: 2}
+
+
+class Searches(unittest.TestCase):
+    def run_search(self, cls, start=None, **kw):
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        s = cls(FakePool(base, SEARCH_VALUES), t, base, {}, [], 'sum', 1.0, 10, 4, {'shared': 3},
+                log=lambda *_: None, start=start, **kw)
+        return s, s.run()
+
+    def test_v1_moves_to_the_better_branch(self):
+        _, (alloc, _, _) = self.run_search(search.Search)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6])
+
+    def test_v2_moves_to_the_better_branch(self):
+        s, (alloc, _, steps) = self.run_search(search2.Search2)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6])
+        # one evaluation per modKey: b3 and d5 share one
+        self.assertEqual(len([k for k in s.addv if k[0] == 'travel']), 1)
+
+    def test_start_differs_from_base(self):
+        # starting on the better branch with a point spare (f7 is in reach), the edit budget counts from the start
+        s, (alloc, _, _) = self.run_search(search2.Search2, start=({1: 0, 2: 0, 5: 0}, {}))
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6])
+        self.assertEqual(s.edits(alloc, {}), 0)
 
 
 if __name__ == '__main__':

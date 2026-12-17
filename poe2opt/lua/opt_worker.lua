@@ -61,7 +61,8 @@ local variants = { }      -- [id][attr] = a stand-alone copy of an attribute nod
 
 local OUT_FIELDS = {
 	"CombinedDPS", "TotalDPS", "TotalDot", "IgniteDPS", "TotalEHP", "Life", "LifeUnreserved", "EnergyShield", "Mana",
-	"ManaUnreserved", "ManaRegenRecovery", "ManaPerSecondCost", "ManaCost", "Spirit", "SpiritUnreserved",
+	"ManaUnreserved", "ManaRegenRecovery", "ManaPerSecondCost", "ManaCost", "LifeRegenRecovery", "LifePerSecondCost",
+	"Spirit", "SpiritUnreserved",
 	"Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt", "FireResist", "ColdResist", "LightningResist", "ChaosResist",
 	"Armour", "Evasion", "Speed", "HitChance", "CritChance", "Duration",
 }
@@ -260,6 +261,7 @@ local function treeDump()
 				unknown = node.unknown or nil, extra = node.extra or nil, free = node.isFreeAllocate or nil,
 				socket = (node.type == "Socket" or node.containJewelSocket) or nil,
 				unlock = node.unlockConstraint and true or nil,
+				mk = (node.modKey and node.modKey ~= "") and node.modKey or nil,
 			}
 		end
 	end

@@ -25,16 +25,19 @@ class Tree:
                     self.adj[o].add(n['id'])
         self.start = start
         self.ascend_start = ascend_start
+        self.asc_set = {i for i, n in self.nodes.items() if n.get('asc')}
+        self.start_set = {i for i, n in self.nodes.items() if n.get('type') in START_TYPES}
+        self.main_set = set(self.nodes) - self.asc_set - self.start_set
 
     def is_global(self, i):
         n = self.nodes[i]
         return n.get('type') in GLOBAL_TYPES or bool(n.get('socket'))
 
     def is_asc(self, i):
-        return bool(self.nodes[i].get('asc'))
+        return i in self.asc_set
 
     def is_start(self, i):
-        return self.nodes[i].get('type') in START_TYPES
+        return i in self.start_set
 
     def is_counted(self, i):
         """Costs a passive point (PassiveSpec:CountAllocNodes)."""
@@ -56,12 +59,13 @@ class Tree:
     def reach(self, alloc):
         """{mode: set of allocated main-tree nodes reachable for a node of that mode}, plus 'asc'."""
         roots = [i for i in alloc if self.nodes[i].get('type') == 'ClassStart']
-        main = lambda v: not self.is_asc(v) and not self.is_start(v)
-        r = {0: self._bfs(alloc, roots, lambda v: main(v) and alloc[v] == 0)}
+        main = self.main_set
+        r = {0: self._bfs(alloc, roots, lambda v: v in main and alloc[v] == 0)}
         for k in sorted(set(alloc.values()) - {0}):
-            r[k] = self._bfs(alloc, roots, lambda v, k=k: main(v) and alloc[v] in (0, k))
+            r[k] = self._bfs(alloc, roots, lambda v, k=k: v in main and alloc[v] in (0, k))
         aroots = [i for i in alloc if self.nodes[i].get('type') == 'AscendClassStart']
-        r['asc'] = self._bfs(alloc, aroots, lambda v: self.is_asc(v) and not self.is_start(v))
+        asc = self.asc_set - self.start_set
+        r['asc'] = self._bfs(alloc, aroots, lambda v: v in asc)
         return r
 
     def unreachable(self, alloc):
@@ -162,19 +166,23 @@ class Tree:
         shared ones are layer 0's concern, and layer 0 is part of layer k). A node can go unless, in a layer it
         belongs to, it is an articulation point whose cut-off part holds a node that layer must keep connected.
         Same answer as removable_slow, which stays as the reference (dev/tests/test_poe2opt.py compares them)."""
-        if self.unreachable(alloc):
-            return self.removable_slow(alloc, keep)
-        main = [i for i in alloc if not self.is_asc(i) and not self.is_start(i)]
+        main = [i for i in alloc if i in self.main_set]
         roots = [i for i in alloc if self.nodes[i].get('type') == 'ClassStart']
         blocked = set()
         for layer in sorted({0} | {alloc[i] for i in main}):
             allowed = (0,) if layer == 0 else (0, layer)
             members = {i for i in main if alloc[i] in allowed}
-            blocked |= self._cuts(members, roots, {i for i in members if alloc[i] == layer})
+            required = {i for i in members if alloc[i] == layer}
+            cuts, seen = self._cuts(members, roots, required)
+            if not required <= seen:
+                # the tree already has unreachable nodes: the layer reasoning does not hold
+                return self.removable_slow(alloc, keep)
+            blocked |= cuts
         return [i for i in main if i not in blocked and i not in keep]
 
     def _cuts(self, members, roots, required):
-        """Nodes of members whose removal disconnects a required node from the roots (iterative Tarjan)."""
+        """(nodes of members whose removal disconnects a required node from the roots, nodes reached) by an
+        iterative Tarjan search."""
         disc, low, need = {}, {}, {}
         cuts = set()
         t = 0
@@ -184,7 +192,7 @@ class Tree:
             disc[r] = low[r] = t
             t += 1
             need[r] = 0
-            stack = [(r, iter(sorted(v for v in self.adj[r] if v in members)), None)]
+            stack = [(r, iter([v for v in self.adj[r] if v in members]), None)]
             while stack:
                 u, it, parent = stack[-1]
                 pushed = False
@@ -197,7 +205,7 @@ class Tree:
                     disc[v] = low[v] = t
                     t += 1
                     need[v] = 1 if v in required else 0
-                    stack.append((v, iter(sorted(w for w in self.adj[v] if w in members)), u))
+                    stack.append((v, iter([w for w in self.adj[v] if w in members]), u))
                     pushed = True
                     break
                 if pushed:
@@ -209,7 +217,7 @@ class Tree:
                     need[p] += need[u]
                     if low[u] >= disc[p] and need[u] and p in members:
                         cuts.add(p)
-        return cuts
+        return cuts, set(disc)
 
     def removable_slow(self, alloc, keep=()):
         """removable by brute force: drop each node and search again."""

@@ -21,11 +21,29 @@ Constraints (each against the starting build, so a guide that already misses a r
   attributes   the shortfall Req - attribute may not grow, for Str, Dex and Int
   spirit       SpiritUnreserved may not drop below min(0, the build's)
   resistances  each elemental resistance >= min(the build's, 75)
-  mana         ManaRegenRecovery - ManaPerSecondCost >= the build's - 5% of the build's cost
+  sustain      for mana and life: net (regeneration - cost per second; for orb, the cycle's cost) >= min(the
+               build's, 0) - 5% of the build's main-skill cost. A build that pays its costs keeps paying them; one that
+               runs short (spends mana faster than it regenerates) may not run shorter. So spells may cost life only
+               as far as life regeneration covers it, unless the build already pays life.
 """
 
 ATTRS = (('Str', 'ReqStr'), ('Dex', 'ReqDex'), ('Int', 'ReqInt'))
 RESISTS = ('FireResist', 'ColdResist', 'LightningResist')
+
+
+def cycle(res, orbs=None, bolts=6):
+    """The orb cycle's (orbs, seconds casting orbs, seconds casting the main skill, bolts per orb), or None when either
+    skill has no cast rate."""
+    main, orb = res['groups'][0], res['groups'][1]
+    mr, orr = main.get('Speed') or 0, orb.get('Speed') or 0
+    if mr <= 0 or orr <= 0:
+        return None
+    n = orbs if orbs is not None else 1 + (orb.get('LimitExtra') or 0)
+    t_main, per_orb = bolts / mr, bolts
+    dur = orb.get('Duration')
+    if dur and t_main > dur:
+        t_main, per_orb = dur, dur * mr
+    return n, n / orr, t_main, per_orb
 
 
 def value(res, kind='sum', orbs=None, bolts=6):
@@ -33,19 +51,12 @@ def value(res, kind='sum', orbs=None, bolts=6):
     if kind == 'sum':
         return sum(x.get('CombinedDPS', 0) for x in g)
     if kind == 'orb':
-        main, orb = g[0], g[1]
-        mr, orr = main.get('Speed') or 0, orb.get('Speed') or 0
-        if mr <= 0 or orr <= 0:
-            return main.get('CombinedDPS', 0)
-        n = orbs if orbs is not None else 1 + (orb.get('LimitExtra') or 0)
-        hit = orb.get('CombinedDPS', 0) / orr
-        t_main = bolts / mr
-        per_orb = bolts
-        dur = orb.get('Duration')
-        if dur and t_main > dur:
-            t_main, per_orb = dur, dur * mr
-        t = n / orr + t_main
-        return (main.get('CombinedDPS', 0) * t_main + n * per_orb * hit) / t
+        c = cycle(res, orbs, bolts)
+        if not c:
+            return g[0].get('CombinedDPS', 0)
+        n, t_orb, t_main, per_orb = c
+        hit = g[1].get('CombinedDPS', 0) / g[1]['Speed']
+        return (g[0].get('CombinedDPS', 0) * t_main + n * per_orb * hit) / (t_orb + t_main)
     raise ValueError(kind)
 
 
@@ -53,15 +64,70 @@ def orbs_of(res):
     return 1 + (res['groups'][1].get('LimitExtra') or 0) if len(res['groups']) > 1 else None
 
 
+RESOURCES = ('Mana', 'Life')
+
+
+def net(res, kind='sum', resource='Mana'):
+    """(regeneration - cost) per second of a resource. For the orb cycle the cost is the cycle's: the main skill's
+    while it is cast, Orb of Storms' while the orbs are cast."""
+    g = res['groups']
+    regen = g[0].get(resource + 'RegenRecovery', 0) or 0
+    cost = g[0].get(resource + 'PerSecondCost', 0) or 0
+    c = cycle(res) if kind == 'orb' and len(g) > 1 else None
+    if c:
+        _, t_orb, t_main, _ = c
+        cost = (cost * t_main + (g[1].get(resource + 'PerSecondCost', 0) or 0) * t_orb) / (t_main + t_orb)
+    return regen - cost
+
+
+def mana_net(res, kind='sum'):
+    return net(res, kind, 'Mana')
+
+
 class Limits:
-    def __init__(self, base, ehp_factor=1.0, mana_slack=0.05):
+    def __init__(self, base, ehp_factor=1.0, cost_slack=0.05, kind='sum'):
+        self.kind = kind
         b = base['groups'][0]
         self.ehp = b.get('TotalEHP', 0) * ehp_factor
         self.short = {a: max(0, b.get(r, 0) - b.get(a, 0)) for a, r in ATTRS}
         self.spirit = min(0, b.get('SpiritUnreserved', 0))
         self.res = {r: min(b.get(r, 0), 75) for r in RESISTS}
-        self.mana = (b.get('ManaRegenRecovery', 0) - b.get('ManaPerSecondCost', 0)
-                     - mana_slack * b.get('ManaPerSecondCost', 0))
+        self.sustain, self.sustain_scale = {}, {}
+        for r in RESOURCES:
+            cost, regen = b.get(r + 'PerSecondCost', 0) or 0, b.get(r + 'RegenRecovery', 0) or 0
+            self.sustain[r] = min(net(base, kind, r), 0) - cost_slack * cost
+            self.sustain_scale[r] = max(1.0, 0.1 * max(cost, regen))
+
+    def violation(self, vec):
+        """How far a con_vector misses the constraints, in rough relative units (0: allowed): EHP as a fraction of the
+        floor; attributes, resistances and spirit per 10 points; mana per 10% of the build's main-skill cost."""
+        out = max(0.0, self.ehp - vec['TotalEHP']) / max(self.ehp, 1)
+        for a, r in ATTRS:
+            out += max(0.0, max(0, vec[r] - vec[a]) - self.short[a]) / 10
+        out += max(0.0, self.spirit - vec['SpiritUnreserved']) / 10
+        for r in RESISTS:
+            out += max(0.0, self.res[r] - vec[r]) / 10
+        for r in RESOURCES:
+            out += max(0.0, self.sustain[r] - vec['net' + r]) / self.sustain_scale[r]
+        return out
+
+    def missed(self, vec):
+        """The con_vector fields that would bring a missed constraint closer by going up (a Req* field: going down)."""
+        out = []
+        if vec['TotalEHP'] < self.ehp - 1e-6:
+            out.append('TotalEHP')
+        for a, r in ATTRS:
+            if max(0, vec[r] - vec[a]) > self.short[a]:
+                out += [a, r]
+        if vec['SpiritUnreserved'] < self.spirit:
+            out.append('SpiritUnreserved')
+        for r in RESISTS:
+            if vec[r] < self.res[r] - 1e-6:
+                out.append(r)
+        for r in RESOURCES:
+            if vec['net' + r] < self.sustain[r] - 1e-6:
+                out.append('net' + r)
+        return out
 
     def broken(self, res):
         """Names of the constraints this evaluation breaks (empty: allowed)."""
@@ -77,14 +143,29 @@ class Limits:
         for r in RESISTS:
             if g.get(r, 0) < self.res[r] - 1e-6:
                 out.append(r)
-        if g.get('ManaRegenRecovery', 0) - g.get('ManaPerSecondCost', 0) < self.mana - 1e-6:
-            out.append('Mana')
+        for r in RESOURCES:
+            if net(res, self.kind, r) < self.sustain[r] - 1e-6:
+                out.append(r)
         return out
+
+
+CON_FIELDS = ('TotalEHP', 'Str', 'Dex', 'Int', 'ReqStr', 'ReqDex', 'ReqInt', 'SpiritUnreserved', 'FireResist',
+              'ColdResist', 'LightningResist')
+
+
+def con_vector(res, kind='sum'):
+    """The numbers the constraints look at, so that changes can be added up: group 0's fields and each resource's
+    net (netMana, netLife)."""
+    g = res['groups'][0]
+    v = {f: g.get(f, 0) or 0 for f in CON_FIELDS}
+    for r in RESOURCES:
+        v['net' + r] = net(res, kind, r)
+    return v
 
 
 SAME_FIELDS = ('CombinedDPS', 'TotalEHP', 'Life', 'EnergyShield', 'Mana', 'ManaRegenRecovery', 'ManaPerSecondCost',
                'SpiritUnreserved', 'Str', 'Dex', 'Int', 'FireResist', 'ColdResist', 'LightningResist', 'ChaosResist',
-               'Armour', 'Evasion', 'Speed', 'CritChance')
+               'Armour', 'Evasion', 'Speed', 'CritChance', 'LimitExtra', 'Duration')
 
 
 def same(a, b):
