@@ -19,6 +19,7 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import buildxml  # noqa: E402
@@ -36,10 +37,10 @@ def describe(tr, i):
     return '%s %s' % (n.get('dn'), ('[' + '; '.join(n.get('sd') or []) + ']') if n.get('type') != 'Notable' else '')
 
 
-def check_file(cfg, tr, path, build, limits, groups, final):
+def check_file(cfg, tr, path, build, limits, groups, final, log_name='opt_check.log'):
     """(lint errors, largest relative CombinedDPS difference) of a written build file: lint against the build it came
     from, and PoB loading it afresh must give the numbers the search saw (final)."""
-    with E.Worker(cfg, log_name='opt_check.log') as w:
+    with E.Worker(cfg, log_name=log_name) as w:
         found, _ = L.lint_file(w, tr, path, build, limits=limits)
         reload = w.call('reload', path=path.replace('\\', '/'), groups=groups)
     errs = [f for f in found if f[0] == L.ERROR]
@@ -48,13 +49,14 @@ def check_file(cfg, tr, path, build, limits, groups, final):
     return errs, rel
 
 
-def check_pages(cfg, path, pages, groups):
+def check_pages(cfg, path, pages, groups, tag=''):
     """{page: largest relative CombinedDPS difference} of a build file with several pages: each page made the active one
-    in a copy, which PoB loads afresh; pages: {page number: the result the search saw for it}."""
+    in a copy, which PoB loads afresh; pages: {page number: the result the search saw for it}. tag: names the copy and
+    the log, for several checks at once."""
     xml = buildxml.load(path)
     out = {}
-    tmp = os.path.join(cfg['work'], '_page_check.xml')
-    with E.Worker(cfg, log_name='opt_check.log') as w:
+    tmp = os.path.join(cfg['work'], '_page_check%s.xml' % tag)
+    with E.Worker(cfg, log_name='opt_check%s.log' % tag) as w:
         for n, final in sorted(pages.items()):
             buildxml.save(tmp, buildxml.select(xml, spec=n))
             reload = w.call('reload', path=tmp.replace('\\', '/'), groups=groups)
@@ -62,6 +64,29 @@ def check_pages(cfg, path, pages, groups):
                          for x, y in zip(final['groups'], reload['groups']))
     os.remove(tmp)
     return out
+
+
+def check_many(cfg, tr, build, limits, groups, files, path, pages, workers=8, per_worker=3):
+    """check_file for every (file, final) in files and check_pages for path's pages, at once: each file on a fresh
+    worker of its own, as check_file does, and the pages `per_worker` to a fresh worker; at most `workers` workers at a
+    time (run it after the search's pool is closed). Same answers as calling them one after the other.
+    Returns ([(lint errors, largest difference)] in the order of files, {page: largest difference})."""
+    items = sorted(pages.items())
+    chunks = [dict(items[i:i + per_worker]) for i in range(0, len(items), per_worker)]
+    jobs = [('pages', n, c) for n, c in enumerate(chunks)] + [('file', n, f) for n, f in enumerate(files)]
+
+    def run(job):
+        kind, n, x = job
+        if kind == 'pages':
+            return check_pages(cfg, path, x, groups, tag='_%d' % n)
+        return check_file(cfg, tr, x[0], build, limits, groups, x[1], log_name='opt_check_file_%d.log' % n)
+
+    with ThreadPoolExecutor(max(1, min(workers, len(jobs)))) as ex:
+        res = list(ex.map(run, jobs))
+    diff = {}
+    for d in res[:len(chunks)]:
+        diff.update(d)
+    return res[len(chunks):], diff
 
 
 def main():

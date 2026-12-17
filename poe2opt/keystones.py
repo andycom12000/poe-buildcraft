@@ -2,7 +2,7 @@
 
 usage: python poe2opt/keystones.py BUILD.xml --dps "Spark,Orb of Storms" [--objective orb] [--ws-extra 2:2]
                                    [--reach 10] [--edits 10] [--restarts 6] [--ehp-factor 1.0] [--lock NAME,NAME]
-                                   [--workers 8] [--out NAME]
+                                   [--workers 8] [--jobs 3] [--out NAME]
 
 Scenarios:
   keep      the build's keystones as they are (the same as optimize.py)
@@ -12,6 +12,9 @@ Scenarios:
 Each scenario searches with exactly its keystones (the others may not be taken) and gets --edits more edits than its
 start costs, so scenarios compare on the same freedom. A start may miss the constraints (Eldritch Battery doubles mana
 costs): the search then looks for an allowed tree first; a scenario that finds none says so.
+--jobs scenarios run at once, on threads sharing the worker pool, so one scenario's Python work overlaps another's
+evaluations; a scenario's result does not depend on it (only its evaluation count can: the shared cache may hold an
+evaluation another scenario made first). The written files are checked afterwards on up to --workers fresh workers.
 
 Nothing here picks a keystone: some of a keystone's costs are outside what PoB measures (Chaos Inoculation's chaos
 immunity is not in TotalEHP; Zealot's Oath stops Energy Shield recharge, which TotalEHP does not count), so the table
@@ -19,11 +22,13 @@ lists each keystone's own text for the user to judge. Output in the work folder:
 allowed result (linted, reloaded), and NAME.xml with one page per allowed result.
 """
 import argparse
+import copy
 import json
 import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -33,7 +38,7 @@ import lint as L  # noqa: E402
 import search2  # noqa: E402
 import tree as T  # noqa: E402
 from fidelity import dps_groups  # noqa: E402
-from optimize import check_file, check_pages, describe  # noqa: E402
+from optimize import check_many, describe  # noqa: E402
 
 
 def slug(name):
@@ -53,6 +58,8 @@ def main():
     ap.add_argument('--ws-extra', default='', help='extra points per pool, e.g. 2:2')
     ap.add_argument('--lock', default='', help='keystones (names) the scenarios leave as the build has them')
     ap.add_argument('--workers', type=int, default=8)
+    ap.add_argument('--jobs', type=int, default=3,
+                    help='scenarios searched at once on the worker pool (threads; the results are the same)')
     ap.add_argument('--out', default='keystones')
     a = ap.parse_args()
     cfg = E.load_config()
@@ -75,15 +82,15 @@ def main():
             pool_limits['shared' if k == '0' else 'ws%s' % k] += int(n)
         cache = {}
 
-        def make(keys, start, extra):
-            return search2.Search2(pool, tr, st['alloc'], st['attrs'], groups, a.objective, a.ehp_factor,
+        def make(tree, keys, start, extra):
+            return search2.Search2(pool, tree, st['alloc'], st['attrs'], groups, a.objective, a.ehp_factor,
                                    a.edits + extra, a.path_len, pool_limits, log=lambda *_: None, start=start,
                                    budget_from=base, restarts=a.restarts, keystones=frozenset(keys), cache=cache)
 
         ks = {i for i, n in tr.nodes.items() if n.get('type') == 'Keystone'}
         have = ks & set(st['alloc'])
         # node values at the build, for the refunds that make room for a keystone's path
-        probe = make(have, None, 0)
+        probe = make(tr, have, None, 0)
         cur = probe.evaluate([base])[0]
         probe.refresh(st['alloc'], st['attrs'], cur, full=True)
         base_value, base_ehp = probe.base_value, probe.base['groups'][0]['TotalEHP']
@@ -126,10 +133,11 @@ def main():
                 a2 = rf[0]
             scenarios.append(('+' + name, name, have | {k}, (a2, {i: x for i, x in at2.items() if i in a2})))
 
-        for label, name, keys, start in scenarios:
+        def scenario(label, name, keys, start):
             t = time.time()
             extra = probe.edits(*start) if start else 0
-            srch = make(keys, start, extra)
+            # each search on its own copy of the tree: a search sets the keystones it may not take (tree.blocked)
+            srch = make(copy.copy(tr), keys, start, extra)
             alloc, attrs, steps = srch.run()
             final = srch.evaluate([(alloc, attrs)])[0]
             broken = srch.limits.broken(final)
@@ -138,7 +146,7 @@ def main():
                 raise RuntimeError('%s: the tree holds keystones %s' % (
                     label, sorted(tr.nodes[i]['dn'] for i in ks & set(alloc))))
             add, remove = T.diff(st['alloc'], st['attrs'], alloc, attrs)
-            rows.append({
+            return {
                 'scenario': label, 'keystone': name if label != 'keep' else None,
                 'text': list(tr.nodes[k].get('sd') or []) if k is not None and label != 'keep' else [],
                 'start_edits': extra, 'value': srch.value(final), 'ehp': final['groups'][0].get('TotalEHP', 0),
@@ -146,16 +154,23 @@ def main():
                 'evals': srch.evals, 'seconds': round(time.time() - t, 1),
                 'add': [[i, m, at, describe(tr, i)] for i, m, at in add],
                 'remove': [[i, st['alloc'][i], describe(tr, i)] for i in remove],
-                'alloc': alloc, 'attrs': attrs, 'final': final})
-            r = rows[-1]
-            print('%-28s %s %.0f (%+.2f%%), EHP %+.2f%%, edits %d (start %d)%s, %.1fs' % (
-                label, a.objective, r['value'], (r['value'] / base_value - 1) * 100,
-                (r['ehp'] / base_ehp - 1) * 100, r['edits'], extra,
-                '' if r['allowed'] else ', MISSES ' + ','.join(broken), r['seconds']))
+                'alloc': alloc, 'attrs': attrs, 'final': final}
+
+        # --jobs scenarios at once, on threads sharing the pool: while one works out its moves in Python, the
+        # workers evaluate another's. A search's result does not depend on what else runs (evaluations are cached,
+        # not changed); rows stay in scenario order.
+        with ThreadPoolExecutor(max(1, a.jobs)) as ex:
+            for r in ex.map(lambda s: scenario(*s), scenarios):
+                rows.append(r)
+                print('%-28s %s %.0f (%+.2f%%), EHP %+.2f%%, edits %d (start %d)%s, %.1fs' % (
+                    r['scenario'], a.objective, r['value'], (r['value'] / base_value - 1) * 100,
+                    (r['ehp'] / base_ehp - 1) * 100, r['edits'], r['start_edits'],
+                    '' if r['allowed'] else ', MISSES ' + ','.join(r['broken']), r['seconds']), flush=True)
     search_seconds = time.time() - t0
 
     rows.sort(key=lambda r: (not r['allowed'], -r['value']))
     out = xml
+    files = []
     for r in rows:
         if not r['allowed']:
             continue
@@ -163,15 +178,19 @@ def main():
                                                                      .replace('+', 'plus '))))
         buildxml.save(path, buildxml.write_spec(xml, spec, r['alloc'], r['attrs'],
                                                 title='poe2opt keystones %s' % r['scenario']))
-        r['lint_errors'], r['reload_max_rel_diff'] = check_file(
-            cfg, tr, path, a.build, dict(pool_limits, asc=lim['asc']), groups, r['final'])
+        files.append((r, path))
+        r['lint_errors'] = r['reload_max_rel_diff'] = None      # filled in by the checks below
         title = 'poe2opt keystones %s: %s %+.1f%%, EHP %+.1f%%' % (
             r['scenario'], a.objective, (r['value'] / base_value - 1) * 100, (r['ehp'] / base_ehp - 1) * 100)
         out, r['page'] = buildxml.add_spec(out, spec, r['alloc'], r['attrs'], title)
     out_xml = os.path.join(cfg['work'], '%s.xml' % a.out)
     buildxml.save(out_xml, out)
     paged = [r for r in rows if 'page' in r]
-    page_diff = check_pages(cfg, out_xml, {r['page']: r['final'] for r in paged}, groups)
+    checked, page_diff = check_many(cfg, tr, a.build, dict(pool_limits, asc=lim['asc']), groups,
+                                    [(p, r['final']) for r, p in files], out_xml,
+                                    {r['page']: r['final'] for r in paged}, a.workers)
+    for (r, _), (errs, rel) in zip(files, checked):
+        r['lint_errors'], r['reload_max_rel_diff'] = errs, rel
     for r in paged:
         r['page_reload_diff'] = page_diff[r['page']]
 
