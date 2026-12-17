@@ -11,6 +11,7 @@ import lint  # noqa: E402
 import objective as O  # noqa: E402
 import search  # noqa: E402
 import search2  # noqa: E402
+import topdown  # noqa: E402
 import tree as T  # noqa: E402
 
 
@@ -361,6 +362,29 @@ class BrokenStart(unittest.TestCase):
         alloc, _, steps = s.run()
         self.assertEqual(sorted(alloc), [1, 2, 3, 4, 6])
         self.assertTrue(any(st.get('closer') for st in steps))
+
+
+#   S1 - a2 - a3 - n4 (value 1)        the tree: three points, one spare
+#      \ a5 - a6 - a7 - n8 (value 10)  four new nodes away: beyond a path length of 2
+FAR_NODES = [node(1, 'ClassStart', [2, 5]), node(2, linked=[1, 3], mk='a'), node(3, linked=[2, 4], mk='a'),
+             node(4, 'Notable', [3], mk='n4'), node(5, linked=[1, 6], mk='a'), node(6, linked=[5, 7], mk='a'),
+             node(7, linked=[6, 8], mk='a'), node(8, 'Notable', [7], mk='n8')]
+
+
+class TopDownMoves(unittest.TestCase):
+    def run_search(self, cls, **kw):
+        t = T.Tree(FAR_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        s = cls(FakePool(base, {4: 1, 8: 10}), t, base, {}, [], 'sum', 1.0, 10, 2, {'shared': 4},
+                log=lambda *_: None, restarts=0, **kw)
+        return sorted(s.run()[0])
+
+    def test_local_search_does_not_see_the_far_notable(self):
+        self.assertEqual(self.run_search(search2.Search2), [1, 2, 3, 4])
+
+    def test_moves_to_the_far_notable(self):
+        # the path costs four points, one spare: the branch to n4 is given back
+        self.assertEqual(self.run_search(topdown.TopDown, far=10), [1, 5, 6, 7, 8])
 
 
 class Curve(unittest.TestCase):
