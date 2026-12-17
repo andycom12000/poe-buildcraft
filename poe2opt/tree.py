@@ -155,7 +155,64 @@ class Tree:
         return out
 
     def removable(self, alloc, keep=()):
-        """Allocated main-tree nodes whose removal alone leaves every other node reachable."""
+        """Allocated main-tree nodes whose removal alone leaves every other node reachable.
+
+        One depth-first search per layer instead of a search per node: layer 0 is the shared nodes, which must all
+        stay connected; layer k is the shared nodes plus weapon set k's, of which set k's must stay connected (the
+        shared ones are layer 0's concern, and layer 0 is part of layer k). A node can go unless, in a layer it
+        belongs to, it is an articulation point whose cut-off part holds a node that layer must keep connected.
+        Same answer as removable_slow, which stays as the reference (dev/tests/test_poe2opt.py compares them)."""
+        if self.unreachable(alloc):
+            return self.removable_slow(alloc, keep)
+        main = [i for i in alloc if not self.is_asc(i) and not self.is_start(i)]
+        roots = [i for i in alloc if self.nodes[i].get('type') == 'ClassStart']
+        blocked = set()
+        for layer in sorted({0} | {alloc[i] for i in main}):
+            allowed = (0,) if layer == 0 else (0, layer)
+            members = {i for i in main if alloc[i] in allowed}
+            blocked |= self._cuts(members, roots, {i for i in members if alloc[i] == layer})
+        return [i for i in main if i not in blocked and i not in keep]
+
+    def _cuts(self, members, roots, required):
+        """Nodes of members whose removal disconnects a required node from the roots (iterative Tarjan)."""
+        disc, low, need = {}, {}, {}
+        cuts = set()
+        t = 0
+        for r in roots:
+            if r in disc:
+                continue
+            disc[r] = low[r] = t
+            t += 1
+            need[r] = 0
+            stack = [(r, iter(sorted(v for v in self.adj[r] if v in members)), None)]
+            while stack:
+                u, it, parent = stack[-1]
+                pushed = False
+                for v in it:
+                    if v == parent:
+                        continue
+                    if v in disc:
+                        low[u] = min(low[u], disc[v])
+                        continue
+                    disc[v] = low[v] = t
+                    t += 1
+                    need[v] = 1 if v in required else 0
+                    stack.append((v, iter(sorted(w for w in self.adj[v] if w in members)), u))
+                    pushed = True
+                    break
+                if pushed:
+                    continue
+                stack.pop()
+                if stack:
+                    p = stack[-1][0]
+                    low[p] = min(low[p], low[u])
+                    need[p] += need[u]
+                    if low[u] >= disc[p] and need[u] and p in members:
+                        cuts.add(p)
+        return cuts
+
+    def removable_slow(self, alloc, keep=()):
+        """removable by brute force: drop each node and search again."""
         out = []
         for i in alloc:
             if self.is_start(i) or self.is_asc(i) or i in keep:

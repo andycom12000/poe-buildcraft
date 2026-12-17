@@ -99,6 +99,15 @@ class EngineLint(unittest.TestCase):
         errors, _ = self.lint(moved, name='keystone_ws')
         self.assertIn('WS_GLOBAL', errors)
 
+    def test_removable_matches_brute_force(self):
+        import random
+        from fidelity import random_candidate
+        rng = random.Random(5)
+        self.assertEqual(sorted(self.tr.removable(self.alloc)), sorted(self.tr.removable_slow(self.alloc)))
+        for k in range(1, 16):
+            alloc, _ = random_candidate(self.tr, self.alloc, self.attrs, k, rng)
+            self.assertEqual(sorted(self.tr.removable(alloc)), sorted(self.tr.removable_slow(alloc)))
+
     def test_extra_point(self):
         f = sorted(i for i in self.tr.frontier(self.alloc, 0)
                    if not self.tr.nodes[i].get('attr') and self.tr.addable(i))[0]
