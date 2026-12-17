@@ -63,8 +63,27 @@ local OUT_FIELDS = {
 	"CombinedDPS", "TotalDPS", "TotalDot", "IgniteDPS", "TotalEHP", "Life", "LifeUnreserved", "EnergyShield", "Mana",
 	"ManaUnreserved", "ManaRegenRecovery", "ManaPerSecondCost", "ManaCost", "Spirit", "SpiritUnreserved",
 	"Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt", "FireResist", "ColdResist", "LightningResist", "ChaosResist",
-	"Armour", "Evasion", "Speed", "HitChance", "CritChance",
+	"Armour", "Evasion", "Speed", "HitChance", "CritChance", "Duration",
 }
+
+-- Plain calculation, the same steps as the calculator from calcs.getMiscCalculator takes without fastCalcOptions
+-- and without Full DPS, but keeping the environment so the main skill can be read too.
+local function plainCalc(override, skipEHP)
+	local calcs = build.calcsTab.calcs
+	local env = calcs.initEnv(build, "CALCULATOR", override)
+	env.triggerSourceCache = { }
+	calcs.perform(env, skipEHP)
+	return env.player.output, env
+end
+
+-- What PoB knows about the main skill but does not put in the output table
+local function skillInfo(env, r)
+	local skill = env and env.player.mainSkill
+	if not skill or not skill.skillModList then return end
+	-- "+N to Limit" from supports, the tree and items (PoB's name for it is AdditionalCooldownUses)
+	r.LimitExtra = skill.skillModList:Sum("BASE", skill.skillCfg, "AdditionalCooldownUses")
+	r.SkillName = skill.activeEffect and skill.activeEffect.grantedEffect and skill.activeEffect.grantedEffect.name
+end
 
 local function pick(out)
 	local r = { }
@@ -160,8 +179,13 @@ local function evaluate(cmd)
 				for k, v in pairs(accel) do opts[k] = v end
 				opts.skipEHP = skipEHP
 			end
-			local out = calcFunc(override, false, opts, skipEHP)
-			res.groups[i] = pick(out)
+			if opts then
+				res.groups[i] = pick(calcFunc(override, false, opts, skipEHP))
+			else
+				local out, env = plainCalc(override, skipEHP)
+				res.groups[i] = pick(out)
+				skillInfo(env, res.groups[i])
+			end
 		end
 	end)
 	for i = #restore, 1, -1 do
@@ -179,6 +203,7 @@ local function fullCalc(cmd)
 		build.buildFlag = true
 		runCallback("OnFrame")
 		res.groups[i] = pick(build.calcsTab.mainOutput)
+		skillInfo(build.calcsTab.mainEnv, res.groups[i])
 	end
 	build.mainSocketGroup = keep
 	return res

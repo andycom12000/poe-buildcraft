@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.join(ROOT, 'poe2opt'))
 
 import buildxml  # noqa: E402
 import lint  # noqa: E402
+import objective as O  # noqa: E402
 import tree as T  # noqa: E402
 
 
@@ -180,6 +181,26 @@ class BuildXml(unittest.TestCase):
         self.assertEqual(found, {'Frost Bomb'})
         self.assertIn('<Skill enabled="true" set1="false" set2="true" set3="false"><Gem nameSpec="Frost Bomb"/>', xml)
         self.assertIn('<Skill enabled="true" set1="true" set2="true" set3="true"><Gem nameSpec="Spark"/>', xml)
+
+
+
+class Objective(unittest.TestCase):
+    def res(self, duration=7.0, extra=2):
+        return {'groups': [{'CombinedDPS': 3000, 'Speed': 3, 'TotalEHP': 100},
+                           {'CombinedDPS': 2000, 'Speed': 2, 'LimitExtra': extra, 'Duration': duration}]}
+
+    def test_sum(self):
+        self.assertEqual(O.value(self.res(), 'sum'), 5000)
+
+    def test_orb_cycle(self):
+        # 3 orbs at 2 casts/s, 6 main casts at 3/s: (3000 * 2 + 3 * 6 * 1000) / (1.5 + 2)
+        self.assertAlmostEqual(O.value(self.res(), 'orb'), 24000 / 3.5)
+        self.assertEqual(O.orbs_of(self.res()), 3)
+        self.assertAlmostEqual(O.value(self.res(extra=0), 'orb'), (6000 + 6000) / 2.5)
+
+    def test_orb_duration_caps_bolts(self):
+        # the orbs last 1 s: 3 main casts, 3 bolts per orb
+        self.assertAlmostEqual(O.value(self.res(duration=1.0), 'orb'), (3000 + 9000) / 2.5)
 
 
 if __name__ == '__main__':

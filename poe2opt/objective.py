@@ -7,14 +7,15 @@ Objectives
   sum  the DPS groups' CombinedDPS added up, as PoB shows them. For Spark + Orb of Storms this counts casting time
        twice: PoB rates each skill as if it were cast all the time, and it rates Orb of Storms by its cast rate,
        not by its bolts.
-  orb  a cycle for "main skill + Orb of Storms" in PoE2 1.0: cast the orbs, then cast the main skill; every
-       Lightning skill used near an orb makes each orb fire a bolt, and an orb ends after BOLTS bolts.
-         T   = orbs / orb_rate + BOLTS / main_rate
-         DPS = (main_DPS * (BOLTS / main_rate) + orbs * BOLTS * orb_hit) / T
-       orb_hit = PoB's Orb of Storms CombinedDPS / its cast rate (damage of one bolt). The orb's own 4-second
-       bolts are left out. BOLTS is an assumption to confirm in game; optimize.py counts orbs from the tree
-       (1 plus every allocated "Orb Skills have +N to Limit").
-
+  orb  a cycle for "main skill + Orb of Storms" in PoE2 1.0 (poe2db: an orb fires a bolt every 4 seconds and when you
+       cast a Spell near it, and expires after firing BOLTS bolts): cast the orbs, then cast the main skill near them;
+       each cast makes every orb fire a bolt.
+         T   = orbs / orb_rate + t_main,  t_main = BOLTS / main_rate (no longer than the orb duration)
+         DPS = (main_DPS * t_main + orbs * bolts_per_orb * orb_hit) / T
+       orbs = 1 + the orb group's LimitExtra (PoB's "+N to Limit" from supports, the tree and items, which the worker
+       reports); orb_hit = PoB's Orb of Storms CombinedDPS / its cast rate (damage of one bolt). Casting an orb near
+       the others also makes them fire, which changes when the bolts come but not how many. The 4-second bolts are
+       left out (they count toward the same BOLTS). Standing near the orbs and enemies in range are assumptions.
 Constraints (each against the starting build, so a guide that already misses a requirement is not rejected)
   EHP          TotalEHP >= ehp_floor (default: the build's)
   attributes   the shortfall Req - attribute may not grow, for Str, Dex and Int
@@ -27,7 +28,7 @@ ATTRS = (('Str', 'ReqStr'), ('Dex', 'ReqDex'), ('Int', 'ReqInt'))
 RESISTS = ('FireResist', 'ColdResist', 'LightningResist')
 
 
-def value(res, kind='sum', orbs=1, bolts=6):
+def value(res, kind='sum', orbs=None, bolts=6):
     g = res['groups']
     if kind == 'sum':
         return sum(x.get('CombinedDPS', 0) for x in g)
@@ -36,10 +37,20 @@ def value(res, kind='sum', orbs=1, bolts=6):
         mr, orr = main.get('Speed') or 0, orb.get('Speed') or 0
         if mr <= 0 or orr <= 0:
             return main.get('CombinedDPS', 0)
+        n = orbs if orbs is not None else 1 + (orb.get('LimitExtra') or 0)
         hit = orb.get('CombinedDPS', 0) / orr
-        t = orbs / orr + bolts / mr
-        return (main.get('CombinedDPS', 0) * (bolts / mr) + orbs * bolts * hit) / t
+        t_main = bolts / mr
+        per_orb = bolts
+        dur = orb.get('Duration')
+        if dur and t_main > dur:
+            t_main, per_orb = dur, dur * mr
+        t = n / orr + t_main
+        return (main.get('CombinedDPS', 0) * t_main + n * per_orb * hit) / t
     raise ValueError(kind)
+
+
+def orbs_of(res):
+    return 1 + (res['groups'][1].get('LimitExtra') or 0) if len(res['groups']) > 1 else None
 
 
 class Limits:
