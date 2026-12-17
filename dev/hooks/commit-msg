@@ -1,0 +1,3 @@
+#!/bin/sh
+# git hook (core.hooksPath dev/hooks, set by dev/install_hooks.py): the commit message holds no private word.
+exec python -X utf8 dev/check_docs.py --message "$1"

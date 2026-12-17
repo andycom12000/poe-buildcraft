@@ -6,7 +6,7 @@ usage: python dev/check_docs.py [--base REF]
 
 --base is the git ref to compare with (default HEAD). Files: README.md and every .md under plugins/buildcraft/.
 --message and --commits check only the private words (PRIVATE below), in text that the working tree scan never sees;
-lines starting with # (git's comments) are skipped.
+lines starting with # (git's comments) are skipped. The git hooks in dev/hooks run them.
 
 Reports
   MARKED LINE   a line carrying 〔老手 or 〔使用者 that changed or disappeared (a deleted file's too), old and new side by

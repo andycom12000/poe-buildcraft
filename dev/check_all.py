@@ -12,7 +12,7 @@ Runs, in order, and exits 1 when any fails:
   6. claude plugin validate on the marketplace and the plugin, when the claude command is on PATH
 
 The plugin's engine is checked by tools/doctor.py from a project folder that /buildcraft:setup set up; it is not run
-here.
+here. dev/hooks/pre-push runs this before every push; CI (.github/workflows/check.yml) on every pull request.
 """
 import os
 import shutil
