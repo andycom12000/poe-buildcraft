@@ -3,13 +3,14 @@ those gems ... until neither changes.
 
 usage: python poe2opt/alternate.py BUILD.xml --dps "Spark,Orb of Storms" [--objective orb] [--ws-extra 2:2]
                                    [--rounds 4] [--restarts 6] [--seed 1] [--scratch] [--workers 8] [--out NAME]
+                                   [--exclude "Gem A,Gem B"] [--free "Gem C"] [--config-gems]
 
 The first step is the tree search alone (search2, the same seed and restarts as suite.py's search2), so it starts
 where the tree-only search ends; every later step keeps what it finds only when PoB says it is better. Gems follow
-gems.py's default rules (pins, held-back config gems). Constraints and pins, of the tree and of the gems, are the
-build's (objective.Limits of the build with its own gems) in every round: a round's result is never the new base,
-or each round would grant itself the 5% mana slack again. The edit budget counts tree edits from the build.
-In suite.py: --methods search2,c2.
+gems.py's rules (pins, held-back config gems; --exclude, --free, --config-gems as there). Constraints and pins, of
+the tree and of the gems, are the build's (objective.Limits of the build with its own gems) in every round: a round's
+result is never the new base, or each round would grant itself the 5% mana slack again. The edit budget counts tree
+edits from the build. In suite.py: --methods search2,c2 (and seq, the control with the same compute).
 Output (work folder): NAME.xml, the build with the tree (in the active passive page) and the gems; PoB reloads it and
 every output field must match, and the constraints must hold. NAME.json: each step's value and evaluations, the
 gems changed (with their text, as gems.py gives them).
@@ -36,8 +37,10 @@ class Alternate:
     """ctx: suite.py's (pool, tr, alloc, attrs, groups, objective, budget, pool_limits, and ref: a Search of the build
     with its own gems, for the constraints and the tree pins). start: (alloc, attrs) or None (the build's tree)."""
 
-    def __init__(self, ctx, start, seed, restarts, shake, rounds=4, log=print, tree_again=True):
-        """tree_again False: the tree search once, then the gems once (suite.py's seq, the control)."""
+    def __init__(self, ctx, start, seed, restarts, shake, rounds=4, log=print, tree_again=True, gem_opts=None):
+        """tree_again False: the tree search once, then the gems once (suite.py's seq, the control). gem_opts:
+        GemSearch's exclude, free and config_gems."""
+        self.gem_opts = dict(gem_opts or {})
         self.ctx, self.seed, self.restarts, self.shake, self.rounds, self.log = ctx, seed, restarts, shake, rounds, log
         self.tree_again = tree_again
         self.final_cache = {}
@@ -47,8 +50,8 @@ class Alternate:
         if 'gem_info' not in ctx:
             ctx['gem_info'] = ctx['pool'].workers[0].call('gems', groups=ctx['groups'])
         g0 = G.GemSearch(ctx['pool'], ctx['gem_info'], ctx['groups'], ctx['objective'], limits=self.limits,
-                         log=lambda *_: None)
-        ctx.setdefault('gem_pins', g0.pinned)
+                         log=lambda *_: None, **self.gem_opts)
+        self.gem_pins = g0.pinned
         self.orig = g0.orig
         self.evals = g0.evals
         self.start = start
@@ -110,7 +113,7 @@ class Alternate:
         c = self.ctx
         add, remove = T.diff(c['alloc'], c['attrs'], tree[0], tree[1])
         gs = G.GemSearch(c['pool'], c['gem_info'], c['groups'], c['objective'], limits=self.limits,
-                         tree=(add, remove), start=gems, pinned=c['gem_pins'], log=lambda *_: None)
+                         tree=(add, remove), start=gems, pinned=self.gem_pins, log=lambda *_: None, **self.gem_opts)
         state, _ = gs.run()
         state = G.normalize(self.orig, state)
         self.evals += gs.evals
@@ -161,8 +164,13 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--scratch', action='store_true', help='start from the skeleton of the build')
     ap.add_argument('--workers', type=int, default=8)
+    ap.add_argument('--exclude', default='', help='support names never to put in (gems.py)')
+    ap.add_argument('--free', default='', help='supports with stats PoB skips that may be taken out (gems.py)')
+    ap.add_argument('--config-gems', action='store_true', help='also put in supports that read config inputs')
     ap.add_argument('--out', default=None)
     a = ap.parse_args()
+    names = lambda t: {x.strip() for x in t.split(',') if x.strip()}  # noqa: E731
+    gem_opts = {'exclude': names(a.exclude), 'free': names(a.free), 'config_gems': a.config_gems}
     cfg = E.load_config()
     path = os.path.abspath(a.build)
     out = a.out or 'c2_%s' % os.path.splitext(os.path.basename(path))[0]
@@ -185,7 +193,7 @@ def main():
                             log=lambda *_: None)
         start = skeleton(tr, st['alloc'], st['attrs'], ctx['ref'].pinned) if a.scratch else None
         alt = Alternate(ctx, start, a.seed, a.restarts, shake_for(UNLIMITED), a.rounds,
-                        log=lambda *x: print(*x, flush=True))
+                        log=lambda *x: print(*x, flush=True), gem_opts=gem_opts)
         alloc, attrs = alt.run()
         final = alt.evaluate([(alloc, attrs)])[0]
         info = ctx['gem_info']
@@ -220,6 +228,7 @@ def main():
         len(errs), diff, field, broken or 'kept'))
     with open(os.path.join(cfg['work'], out + '.json'), 'w', encoding='utf-8') as f:
         json.dump({'build': os.path.basename(path), 'objective': a.objective, 'seed': a.seed, 'scratch': a.scratch,
+                   'exclude': a.exclude, 'free': a.free, 'config_gems': a.config_gems,
                    'base': alt.base_value, 'value': value, 'evals': alt.evals, 'seconds': round(seconds, 1),
                    'edits': alt.edits(alloc, attrs), 'steps': alt.steps,
                    'gems': [{'skill': gi[g]['gems'][0]['name'], 'out': [name(k) for k in gone],
