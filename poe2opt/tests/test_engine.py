@@ -7,6 +7,8 @@ Fixtures (single-loadout files made with poe2opt/fixtures.py from the guide's bu
   g1217_p1.xml ... g1217_p8.xml   every page of the guide (12-17 version)
   g1217_p7_asc8.xml               page 7 with the ascendancy completed to 8 points
   g1217_p7_asc8_cfg.xml           the same with "Shocked / Chilled an enemy Recently" turned on in Config
+  g1217_p7_asc8_cfg3.xml          (optional) the same with the Config of the guide's character; the gem tests use it
+                                  when it is there, else g1217_p7.xml
   current_set2.xml                (optional) a character with its utility skills ticked for weapon set II only
 """
 import os
@@ -18,6 +20,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 import buildxml  # noqa: E402
 import engine as E  # noqa: E402
+import gems as G  # noqa: E402
 import lint as L  # noqa: E402
 import tree as T  # noqa: E402
 
@@ -140,6 +143,74 @@ class EngineLint(unittest.TestCase):
         more[f[0]] = 0
         _, codes = self.lint(more, name='attr_unset')
         self.assertIn('ATTR_UNSET', codes)
+
+
+
+@unittest.skipUnless(READY, 'no engine or fixtures configured')
+class EngineGems(unittest.TestCase):
+    """Support gem swaps in eval (gems.py): they leave no trace, and they give what PoB gives the written file."""
+
+    @classmethod
+    def setUpClass(cls):
+        from fidelity import dps_groups
+        cls.w = E.Worker(CFG, log_name='test_engine_gems.log')
+        name = 'g1217_p7_asc8_cfg3.xml'
+        if not os.path.isfile(os.path.join(FX, name)):
+            name = 'g1217_p7.xml'
+        cls.path = os.path.join(FX, name)
+        cls.groups = dps_groups(cls.w.load(cls.path), ['Spark', 'Orb of Storms'])
+        cls.info = cls.w.call('gems', groups=cls.groups)
+        cls.gi = {g['index']: g for g in cls.info['groups']}
+        cls.cands = {int(k): v for k, v in cls.info['candidates'].items()}
+        cls.meta = {c['key']: c for v in cls.cands.values() for c in v}
+        cls.orig = {(g, x['slot']): x['key'] for g in cls.groups for x in cls.gi[g]['gems']
+                    if x['support'] and x['enabled']}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.w.close()
+
+    def ev(self, changes=()):
+        r = self.w.call('eval', add=[], remove=[], gems=[list(c) for c in changes], groups=self.groups, ehp=True)
+        r.pop('ms', None)
+        return r
+
+    def swaps(self, n):
+        """n single swaps, each the first allowed candidate (by key) of another colour than the gem it replaces
+        where there is one: the attribute requirements change with the colours."""
+        out = []
+        for i, sl in enumerate(sorted(self.orig)):
+            ok = [c for c in self.cands[sl[0]] if G.allowed(self.orig, sl, c, self.gi[sl[0]], self.meta)]
+            other = [c for c in ok if c['color'] != (self.meta.get(self.orig[sl]) or {}).get('color')]
+            out.append((sl[0], sl[1], (other or ok)[i % len(other or ok)]))
+        return out[:n]
+
+    def test_candidates(self):
+        self.assertEqual(sorted(self.cands), sorted(self.groups))
+        for g, v in self.cands.items():
+            self.assertGreater(len(v), 50)
+            self.assertIn(self.orig[(g, 2)], self.meta)        # the build's own supports are candidates too
+
+    def test_gem_swaps_leave_no_trace(self):
+        base = self.ev()
+        for g, sl, c in self.swaps(6):
+            self.ev([(g, sl, c['key'])])
+            self.ev([(g, sl, None)])
+        self.assertEqual(self.ev(), base)
+
+    def test_fast_swap_matches_the_written_file(self):
+        xml = buildxml.load(self.path)
+        skill_set = buildxml.active(xml, 'Skills', 'activeSkillSet') or 1
+        for g, sl, c in self.swaps(4):
+            fast = self.ev([(g, sl, c['key'])])
+            names = [x['name'] for x in self.gi[g]['gems']]
+            out = os.path.join(CFG['work'], 'test_gems.xml')
+            buildxml.save(out, buildxml.set_gems(xml, skill_set, [(names, sl, {
+                'name': c['name'], 'gameId': c['gameId'], 'variantId': c['variantId'], 'skillId': c['skillId'],
+                'level': c['level']})]))
+            full = self.w.call('reload', path=out.replace('\\', '/'), groups=self.groups)
+            self.w.load(self.path)
+            self.assertEqual(G.max_rel_diff(fast, full), (0.0, None), c['name'])
 
 
 if __name__ == '__main__':

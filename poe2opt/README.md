@@ -28,10 +28,10 @@
 
 | 檔案 | 做什麼 |
 |---|---|
-| `lua/opt_worker.lua` | 常駐的 luajit process：載入 build 一次，接著用 JSON 一行一行接收候選天賦樹，回傳數字 |
+| `lua/opt_worker.lua` | 常駐的 luajit process：載入 build 一次，接著用 JSON 一行一行接收候選天賦樹（和換掉的輔助寶石），回傳數字 |
 | `engine.py` | 啟動 worker，以及多個 worker 平行計算的 `Pool`；同時活著的 worker 數有上限 |
 | `tree.py` | 天賦樹的圖、PoB2 的連通規則（武器組點的路徑）、點數、候選樹和原樹的差異 |
-| `buildxml.py` | 讀寫 build 檔裡的天賦頁，檔案其他部分原樣保留 |
+| `buildxml.py` | 讀寫 build 檔裡的天賦頁和技能組的寶石，檔案其他部分原樣保留 |
 | `lint.py` | 檢查一棵樹：連通、點數、keystone 不能放武器組、屬性點有沒有選屬性、PoB 解析不了的點；最後由 PoB 自己載入一次，兩邊結果必須一致 |
 | `fixtures.py` | 從多頁的攻略檔切出單頁測資、補昇華點、把指定技能改成只勾第 2 組、打開 Config 的勾選項；`compare` 把幾個結果加成新的天賦頁，方便在 PoB 裡切換比較 |
 | `objective.py` | 目標函數（`sum`：PoB 的 DPS 直接相加；`orb`：Orb of Storms 的球循環模型）和限制條件（EHP、屬性需求、精魂、抗性、法力） |
@@ -49,6 +49,7 @@
 | `compare.py` | 判定兩種做法誰比較好：評估次數差超過 10% 或少於 3 個 seed 就說「不能下結論」，seed 範圍重疊就說「看不出差別」 |
 | `linearity.py` | 線性近似測試（roadmap S0）：從 build 隨機改動 Δ 點，用單點價值相加（絕對值、log 兩種）估計，和 PoB 實際算的比；每個 Δ 輸出排名相關、誤差、估計前 10% 在 PoB 的排名，以及估計成立到多大的 Δ |
 | `suite.py` | 固定的量測基準（roadmap M）：測資 × 從 build／從骨架 × seed，一個指令跑完、輸出一張表；測資清單放在測資資料夾的 `suite.json`；兩種以上做法時每格附 `compare.py` 的判定；有其他 luajit 程序時時間只當參考；每格最好的樹寫檔、lint、重新載入 |
+| `gems.py` | 換 DPS 技能的輔助寶石（roadmap C1），天賦樹和裝備不動：一格換一格，每輪用 PoB 評估每格 × 每個候選，再把增益疊上去、每次都由 PoB 確認；限制條件和天賦樹相同。PoB 量不到價值的寶石（拿掉不掉分、也不更靠近限制）和有 PoB 跳過的機制的寶石（如 Unleash）釘住；會讀 build 裡被隱藏的 Config 的寶石（如 Rising Tempest）預設不放，只列出單獨放進去的增益。輸出每組換掉和換上的寶石原文、單獨換這組的增益、法力前後；結果寫檔、PoB 重新載入，每個欄位都要相同 |
 | `deliver.py` | 把檔案放進使用者的 PoB2 Builds：名字要 `bc_` 開頭、已有同名檔就另存 `_v2`、`_v3`、內容只能 ASCII；每次都記在 `<work>/delivered.tsv` |
 
 ## 測試
