@@ -6,6 +6,7 @@ usage:
 
 page  picks one page (tree spec, item set, skill set, main socket group) and can add ascendancy nodes to the spec.
 sets  ticks the named skills (by first gem) for weapon set II only, in the active skill set.
+config turns boolean Config inputs on: python poe2opt/fixtures.py config BUILD.xml OUT.xml --on NAME[,NAME]
 The source file is only read.
 """
 import argparse
@@ -54,8 +55,14 @@ def main():
     s.add_argument('src')
     s.add_argument('out')
     s.add_argument('--set2-only', required=True)
+    c = sub.add_parser('config')
+    c.add_argument('src')
+    c.add_argument('out')
+    c.add_argument('--on', required=True)
     a = ap.parse_args()
-    if a.what == 'page':
+    if a.what == 'config':
+        buildxml.save(a.out, buildxml.set_config(buildxml.load(a.src), {n.strip(): True for n in a.on.split(',') if n.strip()}))
+    elif a.what == 'page':
         page(a.src, a.out, a.spec, a.items, a.skills, a.main,
              [int(x) for x in a.add_asc.split(',') if x.strip()])
     else:

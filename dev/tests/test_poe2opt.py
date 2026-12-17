@@ -123,6 +123,11 @@ SPEC_XML = '''<PathOfBuilding2>
 \t\t</Spec>
 </Tree>
 <Items activeItemSet="1"/>
+<Config activeConfigSet="1">
+<ConfigSet id="1" title="Default">
+<Input boolean="true" name="conditionEnemyShocked"/>
+</ConfigSet>
+</Config>
 <Skills activeSkillSet="5">
 <SkillSet id="5" title="Main">
 <Skill enabled="true" set1="true" set2="true" set3="true"><Gem nameSpec="Frost Bomb"/><Gem nameSpec="Potent Exposure"/></Skill>
@@ -154,6 +159,11 @@ class BuildXml(unittest.TestCase):
         self.assertEqual(buildxml.active(xml, 'Tree', 'activeSpec'), 1)
         self.assertEqual(buildxml.active(xml, 'Items', 'activeItemSet'), 3)
         self.assertEqual(buildxml.active(xml, 'Build', 'mainSocketGroup'), 1)
+
+    def test_config(self):
+        xml = buildxml.set_config(SPEC_XML, {'conditionShockedEnemyRecently': True, 'conditionEnemyShocked': False})
+        self.assertIn('<Input boolean="true" name="conditionShockedEnemyRecently"/>', xml)
+        self.assertNotIn('conditionEnemyShocked', xml)
 
     def test_skill_sets(self):
         xml, found = buildxml.set_skill_sets(SPEC_XML, 5, {'Frost Bomb': (False, True, False)})

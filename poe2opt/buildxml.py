@@ -130,3 +130,18 @@ def set_skill_sets(xml, skill_set_id, first_gem_sets):
 
     body = re.sub(r'(<Skill\b[^>]*>)(.*?)</Skill>', fix, xml[a:b], flags=re.S)
     return xml[:a] + body + xml[b:], found
+
+
+def set_config(xml, settings):
+    """xml with boolean Config inputs set in the active config set: settings {input name: True/False}."""
+    m = re.search(r'<Config\b[^>]*?\bactiveConfigSet="(\d+)"', xml)
+    sid = m.group(1) if m else '1'
+    cm = re.search(r'(<ConfigSet\b[^>]*\bid="%s"[^>]*>)(.*?)(</ConfigSet>)' % sid, xml, re.S)
+    if not cm:
+        raise ValueError('no ConfigSet id %s' % sid)
+    body = cm.group(2)
+    for name, on in settings.items():
+        body = re.sub(r'\s*<Input\b[^>]*\bname="%s"[^>]*/>' % re.escape(name), '', body)
+        if on:
+            body = '\n\t\t\t<Input boolean="true" name="%s"/>' % name + body
+    return xml[:cm.start(2)] + body + xml[cm.end(2):]

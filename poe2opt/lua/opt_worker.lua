@@ -17,7 +17,9 @@
 --          groups  [socket group index, ...] one fast calculation per group (the DPS skills)
 --          ehp     compute EHP in the first group's calculation
 --          accel   null, or a table of PoB accelerate flags
+--          reset   start a new calculator first (accelerated calls otherwise reuse the previous call's environment)
 --   full   {groups}                       the GUI's own full calculation of the loaded build, once per group
+--   reload {path, groups}                 load, then full: one round trip for a fidelity check
 --   check  {}                             PoB's own view of the loaded tree: point counts, nodes it cannot reach
 --   keys   {group, pattern}               output fields whose name matches a Lua pattern (exploration)
 --   quit   {}
@@ -121,6 +123,10 @@ end
 
 local function evaluate(cmd)
 	local spec = build.spec
+	if cmd.reset then
+		-- A new calculator: forgets the environment that accelerated calls reuse
+		calcFunc = build.calcsTab.calcs.getMiscCalculator(build)
+	end
 	local addNodes, removeNodes, restore = { }, { }, { }
 	for _, id in ipairs(cmd.remove or { }) do
 		local node = spec.allocNodes[id]
@@ -223,6 +229,14 @@ local handlers = {
 		loadBuildFromXML(readFile(cmd.path), cmd.name or "poe2opt")
 		calcFunc = build.calcsTab.calcs.getMiscCalculator(build)
 		return summary()
+	end,
+	reload = function(cmd)
+		variants = { }
+		loadBuildFromXML(readFile(cmd.path), cmd.name or "poe2opt")
+		calcFunc = build.calcsTab.calcs.getMiscCalculator(build)
+		local res = fullCalc(cmd)
+		res.summary = summary()
+		return res
 	end,
 	tree = treeDump,
 	eval = evaluate,
