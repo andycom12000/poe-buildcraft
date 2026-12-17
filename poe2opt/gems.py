@@ -298,6 +298,7 @@ def main():
     ap.add_argument('--exclude', default='', help='support names, comma separated, never to put in')
     ap.add_argument('--free', default='', help='supports with stats PoB skips that may still be taken out')
     ap.add_argument('--config-gems', action='store_true', help='also put in supports that read config inputs')
+    ap.add_argument('--limits', default=None, help='a limits file (limits.py) in place of the build\'s own')
     ap.add_argument('--out', default=None)
     a = ap.parse_args()
     cfg = E.load_config()
@@ -310,7 +311,8 @@ def main():
         info = pool.workers[0].call('gems', groups=groups)
         names = lambda t: {x.strip() for x in t.split(',') if x.strip()}  # noqa: E731
         s = GemSearch(pool, info, groups, a.objective, ehp_factor=a.ehp_factor, config_gems=a.config_gems,
-                      exclude=names(a.exclude), free=names(a.free))
+                      exclude=names(a.exclude), free=names(a.free),
+                      limits=O.Limits.load(a.limits, a.objective) if a.limits else None)
         print('build %.0f; %d slots free, %d pinned; candidates per group %s; %d held back' % (
             s.base_value, len(s.slots), len(s.pinned), {g: len(v) for g, v in s.cands.items()}, len(s.held)),
             flush=True)

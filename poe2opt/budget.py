@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 import buildxml  # noqa: E402
 import engine as E  # noqa: E402
 import lint as L  # noqa: E402
+import objective as O  # noqa: E402
 import search2  # noqa: E402
 import tree as T  # noqa: E402
 from fidelity import dps_groups  # noqa: E402
@@ -65,6 +66,7 @@ def main():
     ap.add_argument('--best', type=float, default=None, help='a value known reachable')
     ap.add_argument('--scratch', action='store_true', help='also grow the tree from the build\'s skeleton')
     ap.add_argument('--workers', type=int, default=8)
+    ap.add_argument('--limits', default=None, help='a limits file (limits.py) in place of the build\'s own')
     ap.add_argument('--out', default='budget')
     a = ap.parse_args()
     cfg = E.load_config()
@@ -100,7 +102,8 @@ def main():
                 print('skeleton: %d nodes (the build %d)' % (len(prev[0]), len(st['alloc'])), flush=True)
             srch = search2.Search2(pool, tr, st['alloc'], st['attrs'], groups, a.objective, a.ehp_factor, b,
                                    a.path_len, pool_limits, log=lambda *_: None, start=prev, budget_from=base_tree,
-                                   restarts=a.restarts, shake=shake, seed=n + 1, cache=cache)
+                                   restarts=a.restarts, shake=shake, seed=n + 1, cache=cache,
+                                   limits=O.Limits.load(a.limits, a.objective) if a.limits else None)
             alloc, attrs, steps = srch.run()
             final = srch.evaluate([(alloc, attrs)])[0]
             prev = (alloc, attrs)

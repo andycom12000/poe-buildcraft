@@ -1,19 +1,25 @@
 """The fixed measurement suite (roadmap M): every case x start x seed in one command, one table.
 
-usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch] [--seeds 1,2,3]
-                               [--methods search2,c2] [--edits all] [--restarts 6] [--workers 8] [--out NAME]
+usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch,zero] [--seeds 1,2,3]
+                               [--methods search2,c2] [--edits all] [--restarts 6] [--search2-restarts N]
+                               [--plan-step 10] [--plan-radius 10] [--plan-solutions 4] [--workers 8] [--out NAME]
        python poe2opt/suite.py --report RESULT.json
 
 The cases are in a JSON file, by default suite.json in the fixtures folder (local, like the fixtures themselves):
   {"cases": [{"name": "p7", "build": "<file in the fixtures folder>", "dps": "Spark,Orb of Storms",
               "objective": "orb", "ws_extra": "2:2"}, ...]}
-Starts: build (the build's tree) and scratch (its skeleton: start nodes, ascendancy and pinned nodes, as
-budget.py --scratch grows it). The edit budget counts from the build; constraints and pins come from the build.
+Starts: build (the build's tree), scratch (its skeleton: start nodes, ascendancy and pinned nodes, as budget.py
+--scratch grows it, with the build's paths to the pins) and zero (start nodes, ascendancy and the pins joined by
+shortest paths: tree.from_start, roadmap G). The edit budget counts from the build; constraints and pins come from the
+build.
 Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
 only difference between the runs of a cell.
 Methods (METHODS; with two or more, each cell gets compare.py's verdict: same compute, enough seeds, gap beyond the
 seeds):
-  search2   the tree search alone (--restarts, shakes as budget.py sets them for the budget)
+  search2   the tree search alone (--search2-restarts, default --restarts; shakes as budget.py sets them for the
+            budget)
+  ilp       search2 with plan.py's planning step whenever the local search is stuck (--restarts, --plan-step,
+            --plan-radius, --plan-solutions); its runs record the solver's seconds, which equal evaluations hide
   c2        tree and support gems in turn (alternate.py, the same restarts); its runs record the gems changed, and its
             best file has them too: then every output field must match on reload, and the constraints must hold there
   seq       c2's control: the tree search once with more restarts (--seq-restarts, default 3 x --restarts, to match
@@ -49,7 +55,7 @@ def run_search2(ctx, start, seed, a):
     import search2
     s = search2.Search2(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
                         ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
-                        budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.restarts,
+                        budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.search2_restarts or a.restarts,
                         shake=shake_for(ctx['budget']), seed=seed, cache={})
     alloc, attrs, _ = s.run()
     return s, alloc, attrs
@@ -70,7 +76,17 @@ def run_seq(ctx, start, seed, a):
     return s, alloc, attrs
 
 
-METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq}
+def run_ilp(ctx, start, seed, a):
+    import plan
+    s = plan.Plan(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
+                  ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
+                  budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.restarts, shake=shake_for(ctx['budget']),
+                  seed=seed, cache={}, step=a.plan_step, radius=a.plan_radius, solutions=a.plan_solutions)
+    alloc, attrs, _ = s.run()
+    return s, alloc, attrs
+
+
+METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp}
 
 
 def gem_edits(info, changes):
@@ -161,6 +177,10 @@ def main():
     ap.add_argument('--edits', default='all', help="edit budget from the build ('all': no limit)")
     ap.add_argument('--restarts', type=int, default=6)
     ap.add_argument('--seq-restarts', type=int, default=None, help='restarts of seq\'s tree search')
+    ap.add_argument('--search2-restarts', type=int, default=None, help='restarts of search2 (default --restarts)')
+    ap.add_argument('--plan-step', type=int, default=10)
+    ap.add_argument('--plan-radius', type=int, default=10)
+    ap.add_argument('--plan-solutions', type=int, default=4)
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--out', default='suite')
     ap.add_argument('--report', default=None, help='print the table of an earlier result')
@@ -176,7 +196,7 @@ def main():
         want = a.cases.split(',')
         cases = [c for c in cases if c['name'] in want]
     starts, seeds, methods = a.starts.split(','), [int(x) for x in a.seeds.split(',')], a.methods.split(',')
-    unknown = [m for m in methods if m not in METHODS] + [s for s in starts if s not in ('build', 'scratch')]
+    unknown = [m for m in methods if m not in METHODS] + [s for s in starts if s not in ('build', 'scratch', 'zero')]
     if unknown:
         raise SystemExit('unknown: %s' % ', '.join(unknown))
     budget = UNLIMITED if a.edits == 'all' else int(a.edits)
@@ -204,17 +224,31 @@ def main():
                          log=lambda *_: None)
             ctx['ref'] = ref
             sk = skeleton(tr, st['alloc'], st['attrs'], ref.pinned)
+            zero = None
+            if 'zero' in starts:
+                za, zat, left = T.from_start(tr, st['alloc'], st['attrs'], ref.pinned, ref.travel_attr)
+                if left:
+                    raise SystemExit('%s: pins the zero start cannot join: %s' % (case['name'], left))
+                zero = (za, zat)
+                print('%s: zero start %d nodes, skeleton %d, build %d' % (case['name'], len(za), len(sk[0]),
+                                                                      len(st['alloc'])), flush=True)
             for start in starts:
                 for m in methods:
                     for seed in seeds:
                         t = time.time()
-                        s, alloc, attrs = METHODS[m](ctx, sk if start == 'scratch' else None, seed, a)
+                        s, alloc, attrs = METHODS[m](ctx, {'scratch': sk, 'zero': zero}.get(start), seed, a)
                         final = s.evaluate([(alloc, attrs)])[0]
                         r = {'task': '%s/%s' % (case['name'], start), 'algo': m, 'seed': seed,
                              'final': s.value(final), 'build_value': s.base_value, 'evals': s.evals,
                              'seconds': round(time.time() - t, 1), 'edits': s.edits(alloc, attrs),
                              'allowed': not s.limits.broken(final),
                              'lint_errors': len([f for f in L.structural(tr, alloc, attrs) if f[0] == L.ERROR])}
+                        if 'solver' in s.timing:
+                            r['solver_seconds'] = round(s.timing['solver'], 1)
+                        if hasattr(s, 'plan_log'):
+                            r['plan_steps'] = len(s.plan_log)
+                            r['plan_taken'] = sum(1 for x in s.plan_log if x['best'])
+                            r['plan_evals'] = sum(x['evals'] for x in s.plan_log)
                         gem_changes = getattr(s, 'gem_changes', None)
                         if gem_changes is not None:
                             r['gems'] = gem_changes
@@ -224,9 +258,10 @@ def main():
                             best[key] = r
                             kept[key] = (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits,
                                          s.limits, gem_changes, ctx.get('gem_info'))
-                        print('%-12s %-8s seed %d: %+.2f%%, %d evals, %.1fs%s' % (
+                        print('%-12s %-8s seed %d: %+.2f%%, %d evals, %.1fs%s%s' % (
                             r['task'], m, seed, 100.0 * (r['final'] / r['build_value'] - 1), r['evals'],
-                            r['seconds'], '' if r['allowed'] else ' (breaks a constraint)'), flush=True)
+                            r['seconds'], ' (solver %.1fs)' % r['solver_seconds'] if 'solver_seconds' in r else '',
+                            '' if r['allowed'] else ' (breaks a constraint)'), flush=True)
     after = luajit_count()
     search_seconds = time.time() - t0
 

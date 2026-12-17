@@ -1,6 +1,8 @@
 """poe2opt pieces that need no PoB: tree rules (tree.py), the lint's structural layer, build file rewriting (passives
 and support gems), the tools that check results (identical.py, compare.py), deliver.py, the statistics of
-linearity.py, suite.py's table, gems.py's rules for which supports may go where and alternate.py's tree test."""
+linearity.py, suite.py's table, gems.py's rules for which supports may go where, alternate.py's tree test and
+plan.py's model (its solver tests need scipy, which CI does not install: they are skipped without it)."""
+import json
 import os
 import sys
 import tempfile
@@ -15,9 +17,11 @@ import compare  # noqa: E402
 import deliver  # noqa: E402
 import gems  # noqa: E402
 import identical  # noqa: E402
+import limits as LF  # noqa: E402
 import linearity  # noqa: E402
 import lint  # noqa: E402
 import objective as O  # noqa: E402
+import plan  # noqa: E402
 import search  # noqa: E402
 import search2  # noqa: E402
 import suite  # noqa: E402
@@ -299,6 +303,47 @@ class Objective(unittest.TestCase):
         self.assertEqual(lim.broken(bad), ['Life'])
 
 
+LIMITS_BASE = {'groups': [{'TotalEHP': 1000.4, 'Str': 10, 'ReqStr': 10, 'Dex': 0, 'ReqDex': 0, 'Int': 100,
+                           'ReqInt': 120.5, 'SpiritUnreserved': 0, 'FireResist': 75, 'ColdResist': 75,
+                           'LightningResist': 60.5, 'ManaRegenRecovery': 50, 'ManaPerSecondCost': 40.3}]}
+
+
+class LimitsFile(unittest.TestCase):
+    def test_a_file_reads_back_the_same_limits(self):
+        lim = O.Limits(LIMITS_BASE)
+        back = O.Limits.from_dict(json.loads(json.dumps(lim.as_dict())), 'sum')
+        self.assertEqual(back.as_dict(), lim.as_dict())
+        vec = dict(O.con_vector(LIMITS_BASE), TotalEHP=900, netMana=-9)
+        self.assertEqual(back.violation(vec), lim.violation(vec))
+        self.assertEqual(back.violation_sum(vec, {'Int': -3}), lim.violation_sum(vec, {'Int': -3}))
+
+    def test_the_written_file_keeps_the_build_in(self):
+        d = LF.rounded(O.Limits(LIMITS_BASE).as_dict())
+        self.assertEqual((d['ehp'], d['attribute_short']['Int'], d['resists']['LightningResist']), (1000, 21, 60))
+        lim = O.Limits.from_dict(json.loads(LF.text(d)), 'sum')
+        self.assertEqual(lim.broken(LIMITS_BASE), [])
+        self.assertTrue(all(ok for *_, ok in lim.report(LIMITS_BASE)))
+
+    def test_report_agrees_with_broken(self):
+        d = dict(O.Limits(LIMITS_BASE).as_dict(), ehp=2000, resists={'FireResist': 75, 'ColdResist': 76,
+                                                                      'LightningResist': 0})
+        lim = O.Limits.from_dict(d)
+        self.assertEqual(lim.broken(LIMITS_BASE), ['EHP', 'ColdResist'])
+        self.assertEqual([name for name, _, _, ok in lim.report(LIMITS_BASE) if not ok], ['EHP', 'ColdResist'])
+
+    def test_a_wrong_file_is_refused(self):
+        d = O.Limits(LIMITS_BASE).as_dict()
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict(dict(d, ehp_floor=1))              # a misspelt field
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict({k: v for k, v in d.items() if k != 'spirit'})
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict(dict(d, resists={'FireResist': 75}))
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict(d, 'orb')                           # written for 'sum'
+        O.Limits.from_dict(dict(d, _note='notes are kept out'), 'sum')
+
+
 class FakePool:
     """Evaluates a tree as the sum of its nodes' values, the way the worker would answer (differences from the base);
     TotalEHP is 100 plus the nodes' ehp."""
@@ -322,6 +367,44 @@ SEARCH_NODES = [
     node(7, 'Notable', [6], mk='f'),
 ]
 SEARCH_VALUES = {4: 1, 6: 5, 7: 2}
+
+
+class FromStart(unittest.TestCase):
+    def test_only_the_pins_and_their_shortest_paths_stay(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        full = {i: 0 for i in range(1, 8)}
+        self.assertEqual(T.from_start(t, full, {}, {7}, 'Intelligence'), ({1: 0, 2: 0, 5: 0, 6: 0, 7: 0}, {}, []))
+        self.assertEqual(sorted(T.from_start(t, full, {}, {4, 7}, 'Intelligence')[0]), [1, 2, 3, 4, 5, 6, 7])
+        # nothing pinned: the class start alone
+        self.assertEqual(T.from_start(t, full, {}, set(), 'Intelligence')[0], {1: 0})
+
+    def test_a_pin_the_search_cannot_add_is_still_joined(self):
+        nodes = [dict(n, unknown=True) if n['id'] == 7 else n for n in SEARCH_NODES]
+        t = T.Tree(nodes, 1)
+        self.assertFalse(t.addable(7))
+        self.assertEqual(sorted(T.from_start(t, {i: 0 for i in range(1, 8)}, {}, {7}, 'x')[0]), [1, 2, 5, 6, 7])
+        # but a path does not pass through one
+        nodes = [dict(n, unknown=True) if n['id'] == 6 else n for n in SEARCH_NODES]
+        alloc, _, left = T.from_start(T.Tree(nodes, 1), {i: 0 for i in range(1, 8)}, {}, {7}, 'x')
+        self.assertEqual((alloc, left), ({1: 0}, [7]))
+
+    def test_weapon_set_pins(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        # f7 in weapon set 1: its path is shared, f7 keeps its mode
+        self.assertEqual(T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 0, 7: 1}, {}, {7}, 'x')[0],
+                         {1: 0, 2: 0, 5: 0, 6: 0, 7: 1})
+        # e6 and f7 both pins of weapon set 1: f7 hangs on e6 in that set, no shared node after a set's node
+        self.assertEqual(T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 1, 7: 1}, {}, {6, 7}, 'x')[0],
+                         {1: 0, 2: 0, 5: 0, 6: 1, 7: 1})
+        # a shared pin behind a weapon-set pin: the set's pin is not passed (it would become shared), so f7 is left
+        alloc, _, left = T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 1, 7: 0}, {}, {6, 7}, 'x')
+        self.assertEqual((alloc, left), ({1: 0, 2: 0, 5: 0, 6: 1}, [7]))
+
+    def test_attribute_nodes_on_a_new_path(self):
+        nodes = [dict(n, attr=True) if n['id'] in (2, 5) else n for n in SEARCH_NODES]
+        t = T.Tree(nodes, 1)
+        _, at, _ = T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 0}, {2: 'Strength'}, {6}, 'Intelligence')
+        self.assertEqual(at, {2: 'Strength', 5: 'Intelligence'})
 
 
 class Searches(unittest.TestCase):
@@ -684,6 +767,165 @@ class GemRules(unittest.TestCase):
         self.assertAlmostEqual(d, 5 / 55)
         self.assertEqual(f, 'X')
         self.assertEqual(gems.max_rel_diff(a, a), (0.0, None))
+
+
+try:
+    import scipy  # noqa: F401
+    HAVE_SCIPY = True
+except ImportError:
+    HAVE_SCIPY = False
+
+#   SEARCH_NODES with the start worth 100, so that one node is a small part of the value (as in a build)
+PLAN_VALUES = {1: 100, 4: 1, 6: 5, 7: 2}
+PLAN_BASE = {'groups': [{'TotalEHP': 100}]}
+PLAN_LIMITS = O.Limits(PLAN_BASE)
+
+
+def plan_model(alloc, values, limit, step, radius=3, pinned=(), modes=(0,), tree=None, attrs=None):
+    t = tree or T.Tree(SEARCH_NODES, 1)
+    cur = sum(values.get(i, 0) for i in alloc)
+    cvec = O.con_vector(PLAN_BASE)
+    zero = {f: 0.0 for f in cvec}
+    return t, plan.plan_model(t, alloc, attrs or {}, cur, cvec, PLAN_LIMITS, limit, list(modes),
+                              set(pinned), lambda i, m, o: (values.get(i, 0), zero),
+                              lambda i: (-values.get(i, 0), zero), step, radius)
+
+
+class PlanModel(unittest.TestCase):
+    def test_states_are_the_tree_and_what_is_in_reach(self):
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        _, (m, meta) = plan_model(base, PLAN_VALUES, {'shared': 3}, 2, pinned={2})
+        self.assertEqual(sorted((i, md, cur) for i, md, _, cur in meta['states']),
+                         [(2, 0, True), (3, 0, True), (4, 0, True), (5, 0, False), (6, 0, False), (7, 0, False)])
+        v2 = [v for v, s in enumerate(meta['states']) if s[0] == 2][0]
+        self.assertEqual(m.lb[v2], 1.0)        # pinned
+        self.assertFalse(meta['soft'])
+        # radius 1: e6 and f7 are out of reach, so d5, worth nothing, is a dead end and left out
+        _, (_, meta) = plan_model(base, PLAN_VALUES, {'shared': 3}, 2, radius=1)
+        self.assertEqual(sorted(i for i, _, _, cur in meta['states'] if not cur), [])
+
+    def test_weapon_set_states(self):
+        # d5 in weapon set 2: e6 is in reach for set 2 only (a shared path does not pass a set's node); b3, worth
+        # nothing with c4 out of reach, is a dead end
+        _, (_, meta) = plan_model({1: 0, 2: 0, 5: 2}, PLAN_VALUES, {'shared': 3, 'ws2': 2}, 2, modes=(0, 2),
+                                  radius=1)
+        self.assertEqual(sorted((i, md) for i, md, _, cur in meta['states'] if not cur), [(6, 2)])
+
+    def test_a_row_pob_finds_missed_is_raised_by_the_models_error(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        cvec = O.con_vector(PLAN_BASE)
+        zero = {f: 0.0 for f in cvec}
+        # every node gives 5 EHP: the EHP row has variables
+        m, meta = plan.plan_model(t, {1: 0, 2: 0, 3: 0, 4: 0}, {}, 4, cvec, PLAN_LIMITS, {'shared': 3}, [0], set(),
+                                  lambda i, md, o: (PLAN_VALUES.get(i, 0), dict(zero, TotalEHP=5.0)),
+                                  lambda i: (-PLAN_VALUES.get(i, 0), dict(zero, TotalEHP=-5.0)), 2, 3)
+        k, fields, least, const, _ = next(r for r in meta['con_rows'] if r[1] == [('TotalEHP', 1)])
+        lo = m.rows[k][1]
+        x = [1.0 if s[3] else 0.0 for s in meta['states']]          # the tree as it is: the model's sum is 100
+        # PoB finds this tree 1 short of the floor: the row goes up by the model's error
+        self.assertEqual(plan.tighten(m, meta, [(x, dict(cvec, TotalEHP=least - 1))]), 1)
+        self.assertAlmostEqual(m.rows[k][1], lo + (cvec['TotalEHP'] - (least - 1)))
+        # a row PoB finds kept is left alone
+        self.assertEqual(plan.tighten(m, meta, [(x, cvec)]), 0)
+
+    def test_dead_ends_are_left_out(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        zero = {f: 0.0 for f in O.con_vector(PLAN_BASE)}
+        cand = {i: [(0, None, (0.0, zero))] for i in (5, 6, 7)}
+        # d5 - e6 - f7, all worth nothing: the whole branch goes, from its end
+        self.assertEqual(plan.prune(t, {1: 0, 2: 0}, cand, 100.0), {5, 6, 7})
+        # f7 gives EHP: the path to it stays
+        cand[7] = [(0, None, (0.0, dict(zero, TotalEHP=5.0)))]
+        self.assertEqual(plan.prune(t, {1: 0, 2: 0}, cand, 100.0), set())
+
+    def test_objective_is_the_sum_of_log_ratios(self):
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        _, (m, meta) = plan_model(base, PLAN_VALUES, {'shared': 3}, 2)
+        x = [1.0 if s[3] else 0.0 for s in meta['states']] + [0.0] * (len(m.c) - len(meta['states']))
+        self.assertAlmostEqual(m.objective(x), 0.0)        # the current tree: no change
+        on = {i: 1.0 for i in (2, 5, 6)}
+        x = [on.get(s[0], 0.0) if s[1] == 0 else 0.0 for s in meta['states']] + [0.0] * (
+            len(m.c) - len(meta['states']))
+        import math
+        self.assertAlmostEqual(m.objective(x), math.log(100 / 101) + math.log(106 / 101) + 0.0)
+
+    def test_decode_and_changes(self):
+        meta = {'states': [(2, 0, None, True), (3, 0, None, True), (5, 0, None, False), (7, 0, 'Dexterity', False)],
+                'region': {2, 3, 5, 7}}
+        x = [1, 0, 1, 1]
+        self.assertEqual(plan.changes(meta, x), [1, 2, 3])
+        self.assertEqual(plan.decode(meta, {1: 0, 2: 0, 3: 0, 10: 0}, {3: 'Strength'}, x),
+                         ({1: 0, 10: 0, 2: 0, 5: 0, 7: 0}, {7: 'Dexterity'}))
+
+    def test_islands_and_their_cuts(self):
+        # e6 and f7 chosen without d5: each has a chosen neighbour, but the two are cut off from the start
+        t, (m, meta) = plan_model({1: 0, 2: 0, 3: 0, 4: 0}, PLAN_VALUES, {'shared': 3}, 2)
+        on = {2, 6, 7}
+        x = [1.0 if s[0] in on else 0.0 for s in meta['states']]
+        self.assertEqual(plan.islands(t, meta, x), [(0, {6, 7})])
+        rows = plan.connect_cuts(t, meta, 0, {6, 7})
+        v = {s[0]: k for k, s in enumerate(meta['states'])}
+        # each of e6 and f7 needs d5, the one node around the group
+        self.assertEqual(rows, [{v[5]: -1, v[6]: 1}, {v[5]: -1, v[7]: 1}])
+        x[v[5]] = 1.0
+        self.assertEqual(plan.islands(t, meta, x), [])
+
+    def test_a_row_without_variables_that_cannot_hold(self):
+        m = plan.Model()
+        m.row({}, hi=1)
+        with self.assertRaises(ValueError):
+            m.row({}, lo=1)
+
+
+@unittest.skipUnless(HAVE_SCIPY, 'scipy not installed')
+class PlanSolve(unittest.TestCase):
+    def best(self, alloc, values, limit, step, **kw):
+        t, (m, meta) = plan_model(alloc, values, limit, step, **kw)
+        sols = plan.plans(t, m, meta, 3)
+        if not sols:
+            return t, None
+        return t, plan.decode(meta, alloc, {}, sols[0][1])[0]
+
+    def test_moves_to_the_better_branch(self):
+        t, a = self.best({1: 0, 2: 0, 3: 0, 4: 0}, PLAN_VALUES, {'shared': 3}, 2)
+        self.assertEqual(sorted(a), [1, 2, 5, 6])
+        self.assertEqual(t.unreachable(a), [])
+
+    def test_step_limits_the_change(self):
+        _, a = self.best({1: 0, 2: 0, 3: 0, 4: 0}, PLAN_VALUES, {'shared': 3}, 1)
+        self.assertIsNone(a)       # e6 needs d5 too: two points in, two out
+
+    def test_no_node_without_its_path(self):
+        # two points: e6 (5) would need d5 and a2; nothing worth more than now fits
+        _, a = self.best({1: 0, 2: 0, 3: 0}, PLAN_VALUES, {'shared': 2}, 2)
+        self.assertTrue(a is None or 6 not in a)
+
+    def test_free_points_are_spent(self):
+        _, a = self.best({1: 0, 2: 0, 3: 0, 4: 0}, PLAN_VALUES, {'shared': 5}, 2)
+        self.assertEqual(sorted(a), [1, 2, 3, 4, 5, 6])
+
+    def test_a_weapon_set_path_goes_through_shared_nodes_only_one_way(self):
+        #   S1 - a2 - w3 (weapon set 2) - b4 (5)
+        nodes = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3], mk='a'), node(3, linked=[2, 4], mk='w'),
+                 node(4, 'Notable', [3], mk='b')]
+        t = T.Tree(nodes, 1)
+        vals = {1: 100, 4: 5}
+        base = {1: 0, 2: 0, 3: 2}
+        # b4 shared cannot hang on w3; b4 in set 2 needs a second set-2 point
+        _, a = self.best(base, vals, {'shared': 3, 'ws2': 1}, 2, modes=(0, 2), tree=t, radius=1)
+        self.assertTrue(a is None or 4 not in a)
+        _, a = self.best(base, vals, {'shared': 3, 'ws2': 2}, 2, modes=(0, 2), tree=t, radius=1)
+        self.assertEqual(a, {1: 0, 2: 0, 3: 2, 4: 2})
+
+    def test_plan_finds_what_the_local_search_cannot(self):
+        # path_len 1: the local search sees d5 alone, worth nothing, and stops; the plan sees d5 and e6 together
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        s = plan.Plan(FakePool(base, PLAN_VALUES), t, base, {}, [], 'sum', 1.0, 10, 1, {'shared': 3},
+                      log=lambda *_: None, restarts=0, radius=3, step=2)
+        alloc, _, _ = s.run()
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6])
+        self.assertTrue(any(p['best'] for p in s.plan_log))
 
 
 if __name__ == '__main__':

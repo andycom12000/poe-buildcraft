@@ -84,7 +84,12 @@ def mana_net(res, kind='sum'):
     return net(res, kind, 'Mana')
 
 
+LIMIT_FIELDS = ('objective', 'ehp', 'attribute_short', 'spirit', 'resists', 'net_per_second', 'net_scale')
+
+
 class Limits:
+    """The constraints a tree must keep. Made from a build (relative: the build's own numbers, so the build always
+    passes), or read from a file (absolute: from_dict, load; limits.py writes one from a build to edit by hand)."""
     def __init__(self, base, ehp_factor=1.0, cost_slack=0.05, kind='sum'):
         self.kind = kind
         b = base['groups'][0]
@@ -97,6 +102,63 @@ class Limits:
             cost, regen = b.get(r + 'PerSecondCost', 0) or 0, b.get(r + 'RegenRecovery', 0) or 0
             self.sustain[r] = min(net(base, kind, r), 0) - cost_slack * cost
             self.sustain_scale[r] = max(1.0, 0.1 * max(cost, regen))
+
+    def as_dict(self):
+        """The limits in the file's form (from_dict reads it back)."""
+        return {'objective': self.kind, 'ehp': self.ehp, 'attribute_short': dict(self.short), 'spirit': self.spirit,
+                'resists': dict(self.res), 'net_per_second': dict(self.sustain), 'net_scale': dict(self.sustain_scale)}
+
+    @classmethod
+    def from_dict(cls, d, kind=None):
+        """Absolute limits from a dict in as_dict's form; keys starting with '_' are notes. kind: the objective the
+        search uses, which must be the file's (the net of a resource depends on it: objective.net)."""
+        extra = sorted(k for k in d if not k.startswith('_') and k not in LIMIT_FIELDS)
+        missing = [k for k in LIMIT_FIELDS if k not in d]
+        if extra or missing:
+            raise ValueError('limits: unknown %s, missing %s (fields: %s)' % (extra, missing, ', '.join(LIMIT_FIELDS)))
+        if kind is not None and d['objective'] != kind:
+            raise ValueError("limits: written for objective %r, the search's is %r (net mana is counted differently)"
+                             % (d['objective'], kind))
+
+        def part(name, keys):
+            got = d[name]
+            bad = sorted(set(got) - set(keys))
+            if bad or set(keys) - set(got):
+                raise ValueError('limits: %s needs exactly %s, got %s' % (name, list(keys), sorted(got)))
+            return {k: float(got[k]) for k in keys}
+
+        self = cls.__new__(cls)
+        self.kind = d['objective']
+        self.ehp = float(d['ehp'])
+        self.short = part('attribute_short', [a for a, _ in ATTRS])
+        self.spirit = float(d['spirit'])
+        self.res = part('resists', RESISTS)
+        self.sustain = part('net_per_second', RESOURCES)
+        self.sustain_scale = part('net_scale', RESOURCES)
+        if any(v <= 0 for v in self.sustain_scale.values()):
+            raise ValueError('limits: net_scale must be above 0')
+        return self
+
+    @classmethod
+    def load(cls, path, kind=None):
+        import json
+        with open(path, encoding='utf-8') as f:
+            return cls.from_dict(json.load(f), kind)
+
+    def report(self, res):
+        """[(name, value, limit, ok)] of every constraint for an evaluation: what limits.py check prints."""
+        g = res['groups'][0]
+        out = [('EHP', g.get('TotalEHP', 0), self.ehp, g.get('TotalEHP', 0) >= self.ehp - 1e-6)]
+        for a, r in ATTRS:
+            gap = max(0, g.get(r, 0) - g.get(a, 0))
+            out.append((a + ' short', gap, self.short[a], gap <= self.short[a]))
+        out.append(('Spirit', g.get('SpiritUnreserved', 0), self.spirit, g.get('SpiritUnreserved', 0) >= self.spirit))
+        for r in RESISTS:
+            out.append((r, g.get(r, 0), self.res[r], g.get(r, 0) >= self.res[r] - 1e-6))
+        for r in RESOURCES:
+            v = net(res, self.kind, r)
+            out.append(('net ' + r, v, self.sustain[r], v >= self.sustain[r] - 1e-6))
+        return out
 
     def violation(self, vec):
         """How far a con_vector misses the constraints, in rough relative units (0: allowed): EHP as a fraction of the

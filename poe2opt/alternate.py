@@ -25,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import gems as G  # noqa: E402
+import objective as O  # noqa: E402
 
 MIN_GAIN = 1e-3
 
@@ -167,6 +168,7 @@ def main():
     ap.add_argument('--exclude', default='', help='support names never to put in (gems.py)')
     ap.add_argument('--free', default='', help='supports with stats PoB skips that may be taken out (gems.py)')
     ap.add_argument('--config-gems', action='store_true', help='also put in supports that read config inputs')
+    ap.add_argument('--limits', default=None, help='a limits file (limits.py) in place of the build\'s own')
     ap.add_argument('--out', default=None)
     a = ap.parse_args()
     names = lambda t: {x.strip() for x in t.split(',') if x.strip()}  # noqa: E731
@@ -189,8 +191,9 @@ def main():
             pool_limits['shared' if k == '0' else 'ws%s' % k] += int(n)
         ctx = {'pool': pool, 'tr': tr, 'alloc': st['alloc'], 'attrs': st['attrs'], 'groups': groups,
                'objective': a.objective, 'budget': UNLIMITED, 'pool_limits': pool_limits}
+        limits = O.Limits.load(a.limits, a.objective) if a.limits else None
         ctx['ref'] = Search(pool, tr, st['alloc'], st['attrs'], groups, a.objective, 1.0, UNLIMITED, 7, pool_limits,
-                            log=lambda *_: None)
+                            log=lambda *_: None, limits=limits)
         start = skeleton(tr, st['alloc'], st['attrs'], ctx['ref'].pinned) if a.scratch else None
         alt = Alternate(ctx, start, a.seed, a.restarts, shake_for(UNLIMITED), a.rounds,
                         log=lambda *x: print(*x, flush=True), gem_opts=gem_opts)
