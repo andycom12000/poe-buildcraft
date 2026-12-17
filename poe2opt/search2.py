@@ -361,12 +361,15 @@ class Search2(Search):
                                 {'move': 'attr', 'attr': i, 'to': opt}))
         return out
 
-    def choose(self, cur_value, moves):
+    def choose(self, cur_value, moves, cur=None):
         """PoB evaluates the best estimates, `verify` at a time; the best allowed improvement of the first batch that
-        has one, or None."""
+        has one, or None. When the current tree (cur) misses the constraints (a keystone scenario's start), estimates
+        are measured against its own marked-down score, and any allowed tree is an improvement."""
+        ok = cur is None or not self.limits.broken(cur)
+        here = 0.0 if ok else self.score(0.0, O.con_vector(cur, self.kind), cur_value)
         ranked = []
         for est, a, at, info in sorted(moves, key=lambda x: -x[0]):
-            if est <= 0 or len(ranked) >= self.verify * self.chunks:
+            if est <= here or len(ranked) >= self.verify * self.chunks:
                 break
             if self.edits(a, at) > self.max_edits or not self.pool_ok(a):
                 continue
@@ -380,7 +383,7 @@ class Search2(Search):
                 if self.limits.broken(res):
                     continue
                 v = self.value(res)
-                if v > cur_value * (1 + 1e-6) and (best is None or v > best[0]):
+                if (not ok or v > cur_value * (1 + 1e-6)) and (best is None or v > best[0]):
                     best = (v, a, at, dict(info, est=est), res)
             if best:
                 return best
@@ -464,7 +467,7 @@ class Search2(Search):
             tg = time.time()
             moves = self.grow_moves(alloc, attrs, cur)
             self.clock('grow', tg)
-            mv = self.choose(self.value(cur), moves)
+            mv = self.choose(self.value(cur), moves, cur)
             if not mv:
                 if refreshed:
                     return alloc, attrs, cur

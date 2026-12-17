@@ -33,14 +33,18 @@ class Search:
         self.base_value = self.value(self.base)
         self.travel_attr = self._travel_attr()
         self.pinned, self.zero = self._pins()
-        # Keystones stay as the build has them unless `keystones`: what makes a keystone worth it or not is often
+        # Keystones stay as the build has them (keystones False), or exactly the given set (pinned when allocated,
+        # the others not allowed: keystones.py's scenarios), or free (True). What makes a keystone worth it is often
         # outside what PoB measures (Chaos Inoculation's chaos immunity is not in TotalEHP; some downsides, like not
-        # being able to dodge roll, are not modelled at all).
+        # being able to dodge roll, are not modelled at all), so the search does not decide them on its own.
         ks = {i for i, n in tr.nodes.items() if n.get('type') == 'Keystone'}
         self.keystones = keystones
-        if not keystones:
-            self.pinned |= ks & set(self.base_alloc)
-        tr.blocked = set() if keystones else ks - set(self.base_alloc)
+        if keystones is True:
+            tr.blocked = set()
+        else:
+            keep = ks & (set(self.base_alloc) if keystones in (None, False) else set(keystones))
+            self.pinned |= keep
+            tr.blocked = ks - keep
 
     # ---- evaluation ---------------------------------------------------------------------------------------------
     def key(self, alloc, attrs):

@@ -330,6 +330,13 @@ class Keystones(unittest.TestCase):
         self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}), [1, 2, 3])
         self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}, keystones=True), [1, 2, 4])
 
+    def test_exactly_the_given_set(self):
+        # the empty set: the build's keystone may go, and no other may come
+        self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}, keystones=frozenset()), [1, 2, 3])
+        self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}, keystones=frozenset()), [1, 2, 3])
+        # a set naming a keystone the build lacks lets it come
+        self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}, keystones=frozenset({4})), [1, 2, 4])
+
     def test_not_removed_by_default(self):
         self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}), [1, 2, 4])
         self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}, keystones=True), [1, 2, 3])
