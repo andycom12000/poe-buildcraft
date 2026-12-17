@@ -1,8 +1,9 @@
 """How good and how fast the tree searches are: value reached against wall-clock time, on fixed tasks.
 
-usage: python poe2opt/bench.py BUILD.xml --dps "Spark,Orb of Storms" [--objective orb] [--ws-extra 2:2]
+usage: python poe2opt/bench.py BUILD.xml --dps "Spark,Orb of Storms" [--objective orb] [--ws-extra 2:2] [--restarts 6]
                                [--algos v1,v2] [--tasks improve,recover5,recover10,regrow8] [--seeds 1,2,3]
                                [--edits 10] [--workers 8] [--best VALUE] [--out NAME]
+       python poe2opt/bench.py --report RESULT.json [--best VALUE]
 
 Tasks (each start is the same for every algorithm; constraints and pins always come from the build itself):
   improve     start at the build; edit budget --edits.
@@ -35,14 +36,14 @@ ALGOS = {'v1': Search, 'v2': search2.Search2}
 POOLS = {0: 'shared', 1: 'ws1', 2: 'ws2', 3: 'ws3'}
 
 
-def recover_start(ref, k, rng, tries=200):
+def recover_start(ref, k, rng, tries=1000):
     r = ref.random_swaps(ref.base_alloc, ref.base_attrs, k, rng, ok=lambda a, at: ref.edits(a, at) == k, tries=tries)
     if not r:
         raise RuntimeError('no feasible start %d swaps away' % k)
     return r
 
 
-def regrow_start(ref, n, rng, tries=200):
+def regrow_start(ref, n, rng, tries=1000):
     modes = [m for m, p in POOLS.items() if ref.pool_limits.get(p)]
     for _ in range(tries):
         alloc, attrs = dict(ref.base_alloc), dict(ref.base_attrs)
@@ -97,59 +98,16 @@ def run_one(pool, tr, st, groups, args, pool_limits, algo, start, budget, seed):
             'first_local': getattr(s, 'first_local', None)}
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('build')
-    ap.add_argument('--dps', required=True)
-    ap.add_argument('--objective', default='orb', choices=('sum', 'orb'))
-    ap.add_argument('--ws-extra', default='')
-    ap.add_argument('--algos', default='v1,v2')
-    ap.add_argument('--tasks', default='improve,recover5,recover10,regrow8')
-    ap.add_argument('--seeds', default='1,2,3')
-    ap.add_argument('--edits', type=int, default=10)
-    ap.add_argument('--path-len', type=int, default=None)
-    ap.add_argument('--restarts', type=int, default=6, help='v2 restarts (iterated local search)')
-    ap.add_argument('--workers', type=int, default=8)
-    ap.add_argument('--best', type=float, default=None,
-                    help='a value known to be reachable within every task\'s budget (a tree at most --edits edits '
-                         'from the build), used as a floor for the best value of each task')
-    ap.add_argument('--out', default='bc_bench')
-    a = ap.parse_args()
-    cfg = E.load_config()
-    names = [x.strip() for x in a.dps.split(',')]
-    xml = buildxml.load(a.build)
-    st = buildxml.read_spec(xml, buildxml.active(xml, 'Tree', 'activeSpec') or 1)
-    algos = a.algos.split(',')
-    seeds = [int(x) for x in a.seeds.split(',')]
-    runs = []
-    with E.Pool(a.build, a.workers, cfg) as pool:
-        s = pool.summary
-        groups = dps_groups(s, names)
-        tr = T.Tree(pool.workers[0].call('tree')['nodes'], s['startNode'], s['ascendStartNode'])
-        lim = L.limits_of(tr, st['alloc'])
-        pool_limits = {p: lim[p] for p in ('shared', 'ws1', 'ws2', 'ws3')}
-        for part in filter(None, a.ws_extra.split(',')):
-            k, n = part.split(':')
-            pool_limits['shared' if k == '0' else 'ws%s' % k] += int(n)
-        ref = Search(pool, tr, st['alloc'], st['attrs'], groups, a.objective, 1.0, a.edits, 4, pool_limits,
-                     log=lambda *_: None)
-        print('build %s %.0f; pinned %d' % (a.objective, ref.base_value, len(ref.pinned)))
-        for task in a.tasks.split(','):
-            for seed in seeds:
-                alloc, attrs, k = start_for(ref, task, seed)
-                for algo in algos:
-                    r = run_one(pool, tr, st, groups, a, pool_limits, algo, (alloc, attrs), k + a.edits, seed)
-                    r.update(task=task, seed=seed, build_value=ref.base_value)
-                    runs.append(r)
-                    print('%-10s seed %d %s: %.0f -> %.0f (%+.2f%% of build) %d evals %.1fs steps %d  %s %s' % (
-                        task, seed, algo, r['start_value'], r['final'], (r['final'] / ref.base_value - 1) * 100,
-                        r['evals'], r['seconds'], r['steps'], r['timing'], r['rounds'] or ''))
+def summarize(runs, tasks, algos, best_floor=None):
+    """Summary per task and algorithm (printed, and returned)."""
+    # the best improve result is at most --edits from the build, so every task's budget reaches it too
+    floor = max([best_floor or 0] + [r['final'] for r in runs if r['task'] == 'improve'])
     best = {}
     for r in runs:
         key = (r['task'], r['seed'])
-        best[key] = max(best.get(key, 0), r['final'], a.best or 0)
+        best[key] = max(best.get(key, 0), r['final'], floor)
     summary = {}
-    for task in a.tasks.split(','):
+    for task in tasks:
         for algo in algos:
             rs = [r for r in runs if r['task'] == task and r['algo'] == algo]
             if not rs:
@@ -177,7 +135,7 @@ def main():
                     'gap_median_pct': round(statistics.median(lgap), 3),
                     'seconds_mean': round(statistics.mean(r['first_local']['seconds'] for r in fl), 1),
                     'evals_mean': round(statistics.mean(r['first_local']['evals'] for r in fl))}
-    print('\nbest per task: the best final of any run on that start, at least --best %s' % a.best)
+    print('\nbest per start: the best final of any run on it, at least %.0f (--best, or the best improve run)' % floor)
     print('%-16s %4s %9s %9s %9s %7s %9s %7s %6s %6s' % ('task/algo', 'runs', 'median', 'mean', 'worst', 'reached',
                                                        'gap med', 'seconds', 'pob', 'evals'))
     for k, v in summary.items():
@@ -189,10 +147,76 @@ def main():
             print('%-16s %4s %+8.2f%% %+8.2f%% %+8.2f%% %6.0f%% %8.2f%% %7.1f %6s %6d' % (
                 '  (no restarts)', '', f['gain_median_pct'], f['gain_mean_pct'], f['gain_min_pct'],
                 f['reached_best'] * 100, f['gap_median_pct'], f['seconds_mean'], '', f['evals_mean']))
-    with open(os.path.join(cfg['work'], '%s.json' % a.out), 'w', encoding='utf-8') as f:
-        json.dump({'build': os.path.basename(a.build), 'objective': a.objective, 'ws_extra': a.ws_extra,
-                   'restarts': a.restarts,
-                   'edits': a.edits, 'best_known': a.best, 'summary': summary, 'runs': runs}, f, indent=1)
+    return summary
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('build', nargs='?')
+    ap.add_argument('--dps', help='DPS groups, e.g. "Spark,Orb of Storms" (required unless --report)')
+    ap.add_argument('--objective', default='orb', choices=('sum', 'orb'))
+    ap.add_argument('--ws-extra', default='')
+    ap.add_argument('--algos', default='v1,v2')
+    ap.add_argument('--tasks', default='improve,recover5,recover10,regrow8')
+    ap.add_argument('--seeds', default='1,2,3')
+    ap.add_argument('--edits', type=int, default=10)
+    ap.add_argument('--path-len', type=int, default=None)
+    ap.add_argument('--restarts', type=int, default=6, help='v2 restarts (iterated local search)')
+    ap.add_argument('--workers', type=int, default=8)
+    ap.add_argument('--best', type=float, default=None,
+                    help='a value known to be reachable within every task\'s budget (a tree at most --edits edits '
+                         'from the build), used as a floor for the best value of each task')
+    ap.add_argument('--out', default='bc_bench')
+    ap.add_argument('--report', default=None, help='only summarize an earlier result JSON')
+    a = ap.parse_args()
+    if a.report:
+        with open(a.report, encoding='utf-8') as f:
+            d = json.load(f)
+        runs = d['runs']
+        summarize(runs, list(dict.fromkeys(r['task'] for r in runs)), list(dict.fromkeys(r['algo'] for r in runs)),
+                  a.best if a.best is not None else d.get('best_known'))
+        return
+    if not a.build or not a.dps:
+        ap.error('BUILD and --dps are required unless --report is given')
+    cfg = E.load_config()
+    names = [x.strip() for x in a.dps.split(',')]
+    xml = buildxml.load(a.build)
+    st = buildxml.read_spec(xml, buildxml.active(xml, 'Tree', 'activeSpec') or 1)
+    algos = a.algos.split(',')
+    seeds = [int(x) for x in a.seeds.split(',')]
+    runs = []
+
+    def save(runs, summary):
+        # after every run, so an interrupted bench keeps what it measured
+        with open(os.path.join(cfg['work'], '%s.json' % a.out), 'w', encoding='utf-8') as f:
+            json.dump({'build': os.path.basename(a.build), 'objective': a.objective, 'ws_extra': a.ws_extra,
+                       'restarts': a.restarts, 'edits': a.edits, 'best_known': a.best, 'summary': summary,
+                       'runs': runs}, f, indent=1)
+
+    with E.Pool(a.build, a.workers, cfg) as pool:
+        s = pool.summary
+        groups = dps_groups(s, names)
+        tr = T.Tree(pool.workers[0].call('tree')['nodes'], s['startNode'], s['ascendStartNode'])
+        lim = L.limits_of(tr, st['alloc'])
+        pool_limits = {p: lim[p] for p in ('shared', 'ws1', 'ws2', 'ws3')}
+        for part in filter(None, a.ws_extra.split(',')):
+            k, n = part.split(':')
+            pool_limits['shared' if k == '0' else 'ws%s' % k] += int(n)
+        ref = Search(pool, tr, st['alloc'], st['attrs'], groups, a.objective, 1.0, a.edits, 4, pool_limits,
+                     log=lambda *_: None)
+        print('build %s %.0f; pinned %d' % (a.objective, ref.base_value, len(ref.pinned)))
+        for task in a.tasks.split(','):
+            for seed in seeds:
+                alloc, attrs, k = start_for(ref, task, seed)
+                for algo in algos:
+                    r = run_one(pool, tr, st, groups, a, pool_limits, algo, (alloc, attrs), k + a.edits, seed)
+                    r.update(task=task, seed=seed, build_value=ref.base_value)
+                    runs.append(r)
+                    save(runs, None)
+                    print('%-10s seed %d %s: %.0f -> %.0f (%+.2f%% of build) %d evals %.1fs steps %d  %s %s' % (
+                        task, seed, algo, r['start_value'], r['final'], (r['final'] / ref.base_value - 1) * 100,
+                        r['evals'], r['seconds'], r['steps'], r['timing'], r['rounds'] or ''))
+    save(runs, summarize(runs, a.tasks.split(','), algos, a.best))
 
 
 if __name__ == '__main__':

@@ -127,12 +127,13 @@ class Search2(Search):
         return dv - self.penalty * abs(cur_value) * self.limits.violation(vec)
 
     # ---- refunds ------------------------------------------------------------------------------------------------
-    def twigs(self, alloc, mode, keep, most):
-        """Removable units of this pool: a removable node and the two-link chain behind it, each prefix a unit."""
+    def twigs(self, alloc, mode, keep, most, rem=None):
+        """Removable units of this pool: a removable node and the two-link chain behind it, each prefix a unit.
+        rem: the removable nodes, if known (else tree.removable)."""
         tr = self.tr
         out = []
-        for i in tr.removable(alloc, keep=keep):
-            if alloc[i] != mode or i in self.pinned:
+        for i in (rem if rem is not None else tr.removable(alloc, keep=keep)):
+            if alloc.get(i) != mode or i in self.pinned or i in keep:
                 continue
             chain = [i]
             cur = i
@@ -150,13 +151,17 @@ class Search2(Search):
                 out.append(chain[:k])
         return out
 
-    def refund(self, alloc, attrs, mode, r, keep, dv, vec, cur_value):
+    def refund(self, alloc, attrs, mode, r, keep, dv, vec, cur_value, rem=None):
         """(alloc, removed, objective change, con_vector) after freeing r points of this pool: each step takes the
-        unit whose removal lowers the score least per point. dv, vec: the estimate so far."""
+        unit whose removal lowers the score least per point. dv, vec: the estimate so far. rem: the removable nodes of
+        alloc, if known; it is kept up to date as units go (a node left as a leaf joins it), and the result is checked
+        for connection at the end."""
+        tr = self.tr
         a = dict(alloc)
+        R = set(rem) if rem is not None else set(tr.removable(a, keep=keep))
         removed = []
         while r > 0:
-            units = self.twigs(a, mode, keep, r)
+            units = self.twigs(a, mode, keep, r, R)
             if not units:
                 return None
             here = self.score(dv, vec, cur_value)
@@ -174,10 +179,26 @@ class Search2(Search):
             for i in u:
                 del a[i]
                 removed.append(i)
+                R.discard(i)
+            for p in tr.adj[u[-1]]:
+                if (p in a and p in tr.main_set and p not in keep
+                        and sum(1 for v in tr.adj[p] if v in a) == 1):
+                    R.add(p)
             r -= len(u)
-        if self.tr.unreachable(a):
+        if tr.unreachable(a):
             return None
         return a, removed, dv, vec
+
+    def attached(self, path, mode, alloc, gone=()):
+        """Whether a path of this mode, from paths_from on alloc, still hangs on alloc once the nodes `gone` are
+        removed: some node next to it is allocated, not gone, and one the path's mode may connect through."""
+        tr = self.tr
+        for v in path:
+            for u in tr.adj[v]:
+                if u in alloc and u not in gone and (
+                        u in tr.start_set and not tr.is_asc(u) or alloc[u] == 0 or (mode and alloc[u] == mode)):
+                    return True
+        return False
 
     # ---- moves --------------------------------------------------------------------------------------------------
     def path_eff(self, path, mode, pa):
@@ -250,9 +271,10 @@ class Search2(Search):
             for f, x in qvec.items():
                 if (x < 0 if f.startswith('Req') else x > 0):
                     helps.setdefault(f, []).append(j)
+        R0 = self.tr.removable(alloc)   # once per round; each use below adjusts it
         cheap = {}          # value lost by the cheapest one-point refund, per pool
         for m in near:
-            pl = self.refund(alloc, attrs, m, 1, set(), 0.0, self.zero_vec, cur_value)
+            pl = self.refund(alloc, attrs, m, 1, set(), 0.0, self.zero_vec, cur_value, R0)
             cheap[m] = max(0.0, -pl[2]) if pl else 1e18
         for m in near:
             spare = self.pool_limits[POOL_KEYS[m]] - counts[POOL_KEYS[m]]
@@ -264,7 +286,7 @@ class Search2(Search):
                     continue
                 r = max(0, len(path) - spare)
                 if r not in plans:
-                    plans[r] = self.refund(alloc, attrs, m, r, set(), 0.0, self.zero_vec, cur_value) if r else (
+                    plans[r] = self.refund(alloc, attrs, m, r, set(), 0.0, self.zero_vec, cur_value, R0) if r else (
                         alloc, [], 0.0, self.zero_vec)
                 pl = plans[r]
                 if not pl:
@@ -290,11 +312,15 @@ class Search2(Search):
                 if r:
                     # the refund planned without the path, if the path does not hang on it and the constraints
                     # stay met (otherwise the refund should favour nodes that give back what the path costs)
-                    a2 = {i: x for i, x in a.items() if i not in pl[1]}
-                    if self.limits.violation(vadd(vec, pl[3])) <= 0 and not self.tr.unreachable(a2):
-                        a, removed, dv, vec = a2, list(pl[1]), dv + pl[2], vadd(vec, pl[3])
+                    gone = set(pl[1])
+                    if (self.limits.violation(vadd(vec, pl[3])) <= 0 and not gone & set(path)
+                            and self.attached(path, m, alloc, gone)):
+                        a = {i: x for i, x in a.items() if i not in gone}
+                        a, removed, dv, vec = a, list(pl[1]), dv + pl[2], vadd(vec, pl[3])
                     else:
-                        rf = self.refund(a, at, m, r, set(path), dv, vec, cur_value)
+                        # the nodes the path hangs on are no longer removable
+                        hang = {u for v in path for u in self.tr.adj[v] if u in alloc}
+                        rf = self.refund(a, at, m, r, set(path), dv, vec, cur_value, [i for i in R0 if i not in hang])
                         if not rf:
                             continue
                         a, removed, dv, vec = rf
