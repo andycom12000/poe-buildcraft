@@ -682,6 +682,7 @@ def main():
     ap.add_argument('--seconds', type=float, default=30.0, help='solver time limit per solve')
     ap.add_argument('--local', action='store_true', help="also search2's local search from the same tree")
     ap.add_argument('--workers', type=int, default=8)
+    ap.add_argument('--limits', default=None, help='a limits file (limits.py) in place of the build\'s own')
     ap.add_argument('--out', default=None)
     a = ap.parse_args()
     cfg = E.load_config()
@@ -703,7 +704,7 @@ def main():
             pool_limits['shared' if k == '0' else 'ws%s' % k] += int(n)
         quiet = lambda *_: None  # noqa: E731
         args = (pool, tr, st['alloc'], st['attrs'], groups, a.objective, 1.0, UNLIMITED, 7, pool_limits)
-        ref = Plan(*args, log=quiet, cache={})
+        ref = Plan(*args, log=quiet, cache={}, limits=O.Limits.load(a.limits, a.objective) if a.limits else None)
         if a.scratch:
             start = skeleton(tr, st['alloc'], st['attrs'], ref.pinned)
         elif a.start:

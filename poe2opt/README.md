@@ -52,6 +52,7 @@
 | `gems.py` | 換 DPS 技能的輔助寶石（roadmap C1），天賦樹和裝備不動：一格換一格，每輪用 PoB 評估每格 × 每個候選，再把增益疊上去、每次都由 PoB 確認；限制條件和天賦樹相同。PoB 量不到價值的寶石（拿掉不掉分、也不更靠近限制）和有 PoB 跳過的機制的寶石（如 Unleash）釘住；會讀 build 裡被隱藏的 Config 的寶石（如 Rising Tempest）預設不放，只列出單獨放進去的增益。輸出每組換掉和換上的寶石原文、單獨換這組的增益、法力前後；結果寫檔、PoB 重新載入，每個欄位都要相同 |
 | `alternate.py` | 天賦樹和輔助寶石輪流（roadmap C2）：先只搜天賦樹（和 search2 相同），再換寶石、再搜樹……到兩邊都不變；每一步都要更好才接受。限制條件和釘住的點、寶石，每一輪都用 build 本身的。`suite.py --methods search2,c2,seq` 比較：`seq` 是對照組，樹多做重啟、寶石換一次 |
 | `plan.py` | ILP 規劃層（roadmap I，實驗中）：search2 的局部搜尋卡住時，重新量半徑內每個點的單點價值，建 0/1 整數規劃（log 估計、限制相加、一步最多退加 `step` 點、每個點要有離起點更近的已選鄰點），用 scipy 的 HiGHS 求出幾個方案，PoB 算過取最好的合格改進；方案缺限制時照 PoB 的量測收緊再解。需要 scipy。指令列：從一棵樹規劃一步，和 search2 的一輪局部搜尋比較。`suite.py --methods search2,ilp` 跑完整比較 |
+| `limits.py` | 絕對限制設定（roadmap L）：`write` 把 build 的相對限制（EHP、屬性缺口、精魂、抗性、淨魔力／生命）寫成可以手動改的 JSON，取整時讓 build 留在合格範圍內；`check` 列出每個 build 在檔案上的每條限制和合不合格。`alternate.py`、`budget.py`、`gems.py`、`plan.py` 用 `--limits FILE` 取代 build 的相對限制 |
 | `deliver.py` | 把檔案放進使用者的 PoB2 Builds：名字要 `bc_` 開頭、已有同名檔就另存 `_v2`、`_v3`、內容只能 ASCII；每次都記在 `<work>/delivered.tsv` |
 
 ## 測試

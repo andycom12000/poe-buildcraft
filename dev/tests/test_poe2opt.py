@@ -2,6 +2,7 @@
 and support gems), the tools that check results (identical.py, compare.py), deliver.py, the statistics of
 linearity.py, suite.py's table, gems.py's rules for which supports may go where, alternate.py's tree test and
 plan.py's model (its solver tests need scipy, which CI does not install: they are skipped without it)."""
+import json
 import os
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import compare  # noqa: E402
 import deliver  # noqa: E402
 import gems  # noqa: E402
 import identical  # noqa: E402
+import limits as LF  # noqa: E402
 import linearity  # noqa: E402
 import lint  # noqa: E402
 import objective as O  # noqa: E402
@@ -299,6 +301,47 @@ class Objective(unittest.TestCase):
         bad = {'groups': [{'TotalEHP': 1000, 'LifeRegenRecovery': 30, 'LifePerSecondCost': 35}]}
         self.assertEqual(lim.broken(ok), [])
         self.assertEqual(lim.broken(bad), ['Life'])
+
+
+LIMITS_BASE = {'groups': [{'TotalEHP': 1000.4, 'Str': 10, 'ReqStr': 10, 'Dex': 0, 'ReqDex': 0, 'Int': 100,
+                           'ReqInt': 120.5, 'SpiritUnreserved': 0, 'FireResist': 75, 'ColdResist': 75,
+                           'LightningResist': 60.5, 'ManaRegenRecovery': 50, 'ManaPerSecondCost': 40.3}]}
+
+
+class LimitsFile(unittest.TestCase):
+    def test_a_file_reads_back_the_same_limits(self):
+        lim = O.Limits(LIMITS_BASE)
+        back = O.Limits.from_dict(json.loads(json.dumps(lim.as_dict())), 'sum')
+        self.assertEqual(back.as_dict(), lim.as_dict())
+        vec = dict(O.con_vector(LIMITS_BASE), TotalEHP=900, netMana=-9)
+        self.assertEqual(back.violation(vec), lim.violation(vec))
+        self.assertEqual(back.violation_sum(vec, {'Int': -3}), lim.violation_sum(vec, {'Int': -3}))
+
+    def test_the_written_file_keeps_the_build_in(self):
+        d = LF.rounded(O.Limits(LIMITS_BASE).as_dict())
+        self.assertEqual((d['ehp'], d['attribute_short']['Int'], d['resists']['LightningResist']), (1000, 21, 60))
+        lim = O.Limits.from_dict(json.loads(LF.text(d)), 'sum')
+        self.assertEqual(lim.broken(LIMITS_BASE), [])
+        self.assertTrue(all(ok for *_, ok in lim.report(LIMITS_BASE)))
+
+    def test_report_agrees_with_broken(self):
+        d = dict(O.Limits(LIMITS_BASE).as_dict(), ehp=2000, resists={'FireResist': 75, 'ColdResist': 76,
+                                                                      'LightningResist': 0})
+        lim = O.Limits.from_dict(d)
+        self.assertEqual(lim.broken(LIMITS_BASE), ['EHP', 'ColdResist'])
+        self.assertEqual([name for name, _, _, ok in lim.report(LIMITS_BASE) if not ok], ['EHP', 'ColdResist'])
+
+    def test_a_wrong_file_is_refused(self):
+        d = O.Limits(LIMITS_BASE).as_dict()
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict(dict(d, ehp_floor=1))              # a misspelt field
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict({k: v for k, v in d.items() if k != 'spirit'})
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict(dict(d, resists={'FireResist': 75}))
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict(d, 'orb')                           # written for 'sum'
+        O.Limits.from_dict(dict(d, _note='notes are kept out'), 'sum')
 
 
 class FakePool:
