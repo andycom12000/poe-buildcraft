@@ -42,9 +42,9 @@ class Search2(Search):
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
-                 seed=1, keystones=False, vns=False, cache=None):
+                 seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
-                         pool_limits, log, start, budget_from, keystones, cache)
+                         pool_limits, log, start, budget_from, keystones, cache, gems, limits, pins)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
         self.refresh_top = refresh_top
         self.vns, self.vns_max = vns, 9

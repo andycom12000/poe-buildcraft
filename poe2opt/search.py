@@ -16,9 +16,13 @@ class Search:
     base_alloc/base_attrs are the tree the workers loaded: evaluations are sent as differences from it, and the
     constraints (objective.Limits) and the pinned nodes come from it. start is where the search begins (default: the
     loaded tree); budget_from is the tree the edit budget counts from: the loaded tree when there is no start, and
-    required with a start (pass start itself when the budget counts from there; the usual case is the build's tree)."""
+    required with a start (pass start itself when the budget counts from there; the usual case is the build's tree).
+    gems: support gem changes ([[group, slot, key], ...], gems.py) put into every evaluation; a cache must then hold
+    evaluations with those gems only. limits and pins ((pinned, zero) of another Search): instead of computing them
+    from the base, as when the gems changed but the constraints and pins must stay the build's (alternate.py)."""
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
-                 pool_limits, log=print, start=None, budget_from=None, keystones=False, cache=None):
+                 pool_limits, log=print, start=None, budget_from=None, keystones=False, cache=None, gems=None,
+                 limits=None, pins=None):
         if start is not None and budget_from is None:
             raise ValueError('a search with a start needs budget_from: the build\'s tree, so the edits count from the '
                              'build, or start itself')
@@ -31,12 +35,13 @@ class Search:
         self.max_edits, self.path_len, self.pool_limits, self.log = max_edits, path_len, pool_limits, log
         self.cache = {} if cache is None else cache     # may be shared by searches of the same build and base
         self.evals = 0
+        self.gems = [list(c) for c in gems] if gems else None
         self.timing = {}            # seconds by phase; 'pob' is time spent waiting for evaluations
         self.base = self.evaluate([(self.base_alloc, self.base_attrs)])[0]
-        self.limits = O.Limits(self.base, ehp_factor, kind=kind)
+        self.limits = limits if limits is not None else O.Limits(self.base, ehp_factor, kind=kind)
         self.base_value = self.value(self.base)
         self.travel_attr = self._travel_attr()
-        self.pinned, self.zero = self._pins()
+        self.pinned, self.zero = (set(pins[0]), set(pins[1])) if pins is not None else self._pins()
         # Keystones stay as the build has them (keystones False), or exactly the given set (pinned when allocated,
         # the others not allowed: keystones.py's scenarios), or free (True). What makes a keystone worth it is often
         # outside what PoB measures (Chaos Inoculation's chaos immunity is not in TotalEHP; some downsides, like not
@@ -62,7 +67,10 @@ class Search:
             if k not in self.cache and k not in queued:
                 queued.add(k)
                 add, remove = T.diff(self.base_alloc, self.base_attrs, alloc, attrs)
-                todo.append((k, ('eval', {'add': add, 'remove': remove, 'groups': self.groups, 'ehp': True})))
+                cmd = {'add': add, 'remove': remove, 'groups': self.groups, 'ehp': True}
+                if self.gems:
+                    cmd['gems'] = self.gems
+                todo.append((k, ('eval', cmd)))
         if todo:
             t = time.time()
             for (k, _), r in zip(todo, self.pool.map([t[1] for t in todo])):
