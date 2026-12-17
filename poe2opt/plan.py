@@ -376,7 +376,8 @@ def connect_cuts(tr, meta, layer, comp):
 
 
 GAP = 1e-3         # the solver stops within this much of the best possible, in log units (0.1% of the value)
-PRESOLVE = False   # HiGHS's presolve took longer than it saved on these models (p7: 6.0 s with it, 3.8 s without)
+PRESOLVE = False   # HiGHS's presolve: mixed on these models (4 plans, gap 0.1%: p7 step 10 23.5 s without, 31.7 s
+                   # with; step 20 38.2 s without, 31.9 s with; p8 at search2's result faster without at both steps)
 
 
 def rel_gap(model):
