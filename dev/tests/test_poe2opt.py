@@ -266,15 +266,17 @@ class Objective(unittest.TestCase):
 
 
 class FakePool:
-    """Evaluates a tree as the sum of its nodes' values, the way the worker would answer (differences from the base)."""
-    def __init__(self, base, values):
-        self.base, self.values = base, values
+    """Evaluates a tree as the sum of its nodes' values, the way the worker would answer (differences from the base);
+    TotalEHP is 100 plus the nodes' ehp."""
+    def __init__(self, base, values, ehp=None):
+        self.base, self.values, self.ehp = base, values, ehp or {}
 
     def map(self, items):
         out = []
         for _, q in items:
             alloc = {i for i in self.base if i not in q['remove']} | {a[0] for a in q['add']}
-            out.append({'groups': [{'CombinedDPS': sum(self.values.get(i, 0) for i in alloc), 'TotalEHP': 100}]})
+            out.append({'groups': [{'CombinedDPS': sum(self.values.get(i, 0) for i in alloc),
+                                    'TotalEHP': 100 + sum(self.ehp.get(i, 0) for i in alloc)}]})
         return out
 
 
@@ -330,9 +332,52 @@ class Keystones(unittest.TestCase):
         self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}), [1, 2, 3])
         self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}, keystones=True), [1, 2, 4])
 
+    def test_exactly_the_given_set(self):
+        # the empty set: the build's keystone may go, and no other may come
+        self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}, keystones=frozenset()), [1, 2, 3])
+        self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}, keystones=frozenset()), [1, 2, 3])
+        # a set naming a keystone the build lacks lets it come
+        self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}, keystones=frozenset({4})), [1, 2, 4])
+
     def test_not_removed_by_default(self):
         self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}), [1, 2, 4])
         self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}, keystones=True), [1, 2, 3])
+
+
+#   S1 - a2 - h3, h4, h6 (notables, EHP +10 each), v5 (notable, value 1)
+BROKEN_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 4, 5, 6], mk='a'), node(3, 'Notable', [2], mk='h3'),
+                node(4, 'Notable', [2], mk='h4'), node(5, 'Notable', [2], mk='v'), node(6, 'Notable', [2], mk='h6')]
+
+
+class BrokenStart(unittest.TestCase):
+    def test_walks_back_within_the_constraints(self):
+        # the build holds the three EHP notables (EHP floor 130); the start has none of them and the value notable.
+        # Without repairs a move adds one notable, so getting back takes three moves, the first two still short
+        t = T.Tree(BROKEN_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 6: 0}
+        s = search2.Search2(FakePool(base, {2: 10, 5: 1}, {3: 10, 4: 10, 6: 10}), t, base, {}, [], 'sum', 1.0, 10, 4,
+                            {'shared': 4}, log=lambda *_: None, start=({1: 0, 2: 0, 5: 0}, {}), repairs=0,
+                            restarts=0)
+        alloc, _, steps = s.run()
+        self.assertEqual(sorted(alloc), [1, 2, 3, 4, 6])
+        self.assertTrue(any(st.get('closer') for st in steps))
+
+
+class Curve(unittest.TestCase):
+    def test_dominated(self):
+        # (value, EHP): (12, 100) beats the build (10, 100); (14, 90) beats (13, 80); the rest trade off
+        pts = [(10, 100), (12, 100), (14, 90), (13, 80), (16, 70)]
+        self.assertEqual(O.dominated(pts), {0, 3})
+
+    def test_equal_points_do_not_dominate_each_other(self):
+        self.assertEqual(O.dominated([(1, 1), (1, 1)]), set())
+
+
+class Titles(unittest.TestCase):
+    def test_markup_in_a_title_is_refused(self):
+        # PoB drops most of the tree when a Spec title holds '>'
+        with self.assertRaises(ValueError):
+            buildxml.write_spec('', 1, {}, {}, title='EHP>=95%')
 
 
 if __name__ == '__main__':

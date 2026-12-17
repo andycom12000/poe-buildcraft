@@ -42,9 +42,9 @@ class Search2(Search):
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
-                 seed=1, keystones=False, vns=False):
+                 seed=1, keystones=False, vns=False, cache=None):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
-                         pool_limits, log, start, budget_from, keystones)
+                         pool_limits, log, start, budget_from, keystones, cache)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
         self.refresh_top = refresh_top
         self.vns, self.vns_max = vns, 9
@@ -272,7 +272,7 @@ class Search2(Search):
             removed += rem2
         return a, at, added, removed, dv, vec
 
-    def grow_moves(self, alloc, attrs, cur):
+    def grow_moves(self, alloc, attrs, cur, mend=False):
         cur_value, cvec = self.value(cur), O.con_vector(cur, self.kind)
         counts = self.tr.counts(alloc)
         out = []
@@ -287,6 +287,10 @@ class Search2(Search):
             for f, x in qvec.items():
                 if (x < 0 if f.startswith('Req') else x > 0):
                     helps.setdefault(f, []).append(j)
+        # mend: on a tree that misses the constraints, paths that only help with them are moves too
+        mending = set()
+        for f in (self.limits.missed(cvec) if mend else ()):
+            mending.update(helps.get(f, ()))
         R0 = self.tr.removable(alloc)   # once per round; each use below adjusts it
         cheap = {}          # value lost by the cheapest one-point refund, per pool
         for m in near:
@@ -297,8 +301,8 @@ class Search2(Search):
             # first pass: every gaining path with the refund planned on the tree without it (cheap, shared)
             plans = {}
             est = []
-            for m_, path, pa, dv, dvec in allp:
-                if m_ != m or dv <= 0:
+            for j, (m_, path, pa, dv, dvec) in enumerate(allp):
+                if m_ != m or (dv <= 0 and j not in mending):
                     continue
                 r = max(0, len(path) - spare)
                 if r not in plans:
@@ -361,30 +365,40 @@ class Search2(Search):
                                 {'move': 'attr', 'attr': i, 'to': opt}))
         return out
 
-    def choose(self, cur_value, moves):
+    def choose(self, cur_value, moves, cur=None, closer_ok=False):
         """PoB evaluates the best estimates, `verify` at a time; the best allowed improvement of the first batch that
-        has one, or None."""
+        has one, or None. When the current tree (cur) misses the constraints (a keystone scenario's start, a tree grown
+        from a skeleton), estimates are measured against its own marked-down score and any allowed tree is an
+        improvement; with closer_ok, if none is allowed, the one with the best marked-down score, if better than the
+        current tree's: the search walks towards the constraints a move at a time."""
+        ok = cur is None or not self.limits.broken(cur)
+        here = 0.0 if ok else self.score(0.0, O.con_vector(cur, self.kind), cur_value)
         ranked = []
         for est, a, at, info in sorted(moves, key=lambda x: -x[0]):
-            if est <= 0 or len(ranked) >= self.verify * self.chunks:
+            if est <= here or len(ranked) >= self.verify * self.chunks:
                 break
             if self.edits(a, at) > self.max_edits or not self.pool_ok(a):
                 continue
             if [f for f in L.structural(self.tr, a, at) if f[0] == L.ERROR]:
                 continue
             ranked.append((est, a, at, info))
+        closer = None       # current tree broken and nothing allowed yet: the one that misses by the least
         for c in range(0, len(ranked), self.verify):
             batch = ranked[c:c + self.verify]
             best = None
             for (est, a, at, info), res in zip(batch, self.evaluate([(a, at) for _, a, at, _ in batch])):
-                if self.limits.broken(res):
-                    continue
                 v = self.value(res)
-                if v > cur_value * (1 + 1e-6) and (best is None or v > best[0]):
+                if self.limits.broken(res):
+                    if not ok and closer_ok:
+                        sc = self.score(v - cur_value, O.con_vector(res, self.kind), cur_value)
+                        if sc > here + 1e-9 and (closer is None or sc > closer[0]):
+                            closer = (sc, (v, a, at, dict(info, est=est, closer=True), res))
+                    continue
+                if (not ok or v > cur_value * (1 + 1e-6)) and (best is None or v > best[0]):
                     best = (v, a, at, dict(info, est=est), res)
             if best:
                 return best
-        return None
+        return closer[1] if closer else None
 
     # ---- restarts -----------------------------------------------------------------------------------------------
     def con_free(self, i, alloc, attrs):
@@ -463,8 +477,12 @@ class Search2(Search):
             self.rounds['grow'] += 1
             tg = time.time()
             moves = self.grow_moves(alloc, attrs, cur)
+            mv = self.choose(self.value(cur), moves, cur)
+            if not mv and self.limits.broken(cur):
+                # nothing allowed within a gaining move: moves that only mend, and steps that only get closer
+                moves = self.grow_moves(alloc, attrs, cur, mend=True)
+                mv = self.choose(self.value(cur), moves, cur, closer_ok=True)
             self.clock('grow', tg)
-            mv = self.choose(self.value(cur), moves)
             if not mv:
                 if refreshed:
                     return alloc, attrs, cur
