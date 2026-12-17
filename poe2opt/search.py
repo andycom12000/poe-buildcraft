@@ -17,7 +17,7 @@ class Search:
     constraints (objective.Limits) and the pinned nodes come from it. start is where the search begins (default: the
     loaded tree); budget_from is the tree the edit budget counts from (default: start)."""
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
-                 pool_limits, log=print, start=None, budget_from=None, keystones=False):
+                 pool_limits, log=print, start=None, budget_from=None, keystones=False, cache=None):
         self.pool, self.tr, self.groups, self.kind = pool, tr, groups, kind
         self.base_alloc, self.base_attrs = dict(base_alloc), dict(base_attrs)
         self.start_alloc, self.start_attrs = (dict(start[0]), dict(start[1])) if start else (
@@ -25,7 +25,7 @@ class Search:
         self.budget_alloc, self.budget_attrs = (dict(budget_from[0]), dict(budget_from[1])) if budget_from else (
             self.start_alloc, self.start_attrs)
         self.max_edits, self.path_len, self.pool_limits, self.log = max_edits, path_len, pool_limits, log
-        self.cache = {}
+        self.cache = {} if cache is None else cache     # may be shared by searches of the same build and base
         self.evals = 0
         self.timing = {}            # seconds by phase; 'pob' is time spent waiting for evaluations
         self.base = self.evaluate([(self.base_alloc, self.base_attrs)])[0]

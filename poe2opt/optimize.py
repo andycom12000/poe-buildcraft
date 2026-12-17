@@ -36,6 +36,18 @@ def describe(tr, i):
     return '%s %s' % (n.get('dn'), ('[' + '; '.join(n.get('sd') or []) + ']') if n.get('type') != 'Notable' else '')
 
 
+def check_file(cfg, tr, path, build, limits, groups, final):
+    """(lint errors, largest relative CombinedDPS difference) of a written build file: lint against the build it came
+    from, and PoB loading it afresh must give the numbers the search saw (final)."""
+    with E.Worker(cfg, log_name='opt_check.log') as w:
+        found, _ = L.lint_file(w, tr, path, build, limits=limits)
+        reload = w.call('reload', path=path.replace('\\', '/'), groups=groups)
+    errs = [f for f in found if f[0] == L.ERROR]
+    rel = max(abs(x.get('CombinedDPS', 0) - y.get('CombinedDPS', 0)) / max(y.get('CombinedDPS', 1), 1)
+              for x, y in zip(final['groups'], reload['groups']))
+    return errs, rel
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('build')
@@ -83,12 +95,7 @@ def main():
         evals, seconds = srch.evals, time.time() - t0
     out_xml = os.path.join(cfg['work'], '%s.xml' % a.out)
     buildxml.save(out_xml, buildxml.write_spec(xml, spec, alloc, attrs, title='poe2opt %s' % a.objective))
-    with E.Worker(cfg, log_name='opt_check.log') as w:
-        found, _ = L.lint_file(w, tr, out_xml, a.build, limits=dict(pool_limits, asc=lim['asc']))
-        reload = w.call('reload', path=out_xml.replace('\\', '/'), groups=groups)
-    errs = [f for f in found if f[0] == L.ERROR]
-    rel = max(abs(x.get('CombinedDPS', 0) - y.get('CombinedDPS', 0)) / max(y.get('CombinedDPS', 1), 1)
-              for x, y in zip(final['groups'], reload['groups']))
+    errs, rel = check_file(cfg, tr, out_xml, a.build, dict(pool_limits, asc=lim['asc']), groups, final)
     add, remove = T.diff(st['alloc'], st['attrs'], alloc, attrs)
     report = {
         'build': os.path.basename(a.build), 'algo': a.algo, 'objective': a.objective, 'edits_budget': a.edits,

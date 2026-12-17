@@ -175,3 +175,14 @@ def same(a, b):
             if abs((ga.get(f) or 0) - (gb.get(f) or 0)) > 1e-6:
                 return False
     return True
+
+
+def dominated(points):
+    """Indexes of the (value, EHP) points that another point matches on both and beats on one."""
+    out = set()
+    for i, (v, e) in enumerate(points):
+        for j, (w, f) in enumerate(points):
+            if j != i and w >= v and f >= e and (w > v or f > e):
+                out.add(i)
+                break
+    return out

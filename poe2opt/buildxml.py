@@ -60,6 +60,9 @@ def read_spec(xml, index):
 def write_spec(xml, index, alloc, attrs, title=None):
     """xml with Spec number index holding this tree. The stale <URL> is dropped (PoB reads the node list first and
     writes a new URL when it saves). Variant overrides and sockets are kept; attribute overrides are replaced."""
+    if title is not None and any(c in title for c in '<>&"'):
+        # PoB's XML reader mistakes these for markup inside an attribute and then drops most of the tree on load
+        raise ValueError('title %r: no < > & " in titles' % title)
     start, end, text = specs(xml)[index - 1]
     head = re.match(r'<Spec\b[^>]*>', text).group(0)
     new_head = _set_attr(head, 'nodes', ','.join(str(i) for i in sorted(alloc)))

@@ -335,5 +335,22 @@ class Keystones(unittest.TestCase):
         self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}, keystones=True), [1, 2, 3])
 
 
+class Curve(unittest.TestCase):
+    def test_dominated(self):
+        # (value, EHP): (12, 100) beats the build (10, 100); (14, 90) beats (13, 80); the rest trade off
+        pts = [(10, 100), (12, 100), (14, 90), (13, 80), (16, 70)]
+        self.assertEqual(O.dominated(pts), {0, 3})
+
+    def test_equal_points_do_not_dominate_each_other(self):
+        self.assertEqual(O.dominated([(1, 1), (1, 1)]), set())
+
+
+class Titles(unittest.TestCase):
+    def test_markup_in_a_title_is_refused(self):
+        # PoB drops most of the tree when a Spec title holds '>'
+        with self.assertRaises(ValueError):
+            buildxml.write_spec('', 1, {}, {}, title='EHP>=95%')
+
+
 if __name__ == '__main__':
     unittest.main()
