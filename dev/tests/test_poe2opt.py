@@ -1,12 +1,17 @@
-"""poe2opt pieces that need no PoB: tree rules (tree.py), the lint's structural layer, build file rewriting."""
+"""poe2opt pieces that need no PoB: tree rules (tree.py), the lint's structural layer, build file rewriting, and the
+tools that check results (identical.py, compare.py) and deliver.py."""
 import os
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'poe2opt'))
 
 import buildxml  # noqa: E402
+import compare  # noqa: E402
+import deliver  # noqa: E402
+import identical  # noqa: E402
 import lint  # noqa: E402
 import objective as O  # noqa: E402
 import search  # noqa: E402
@@ -334,7 +339,8 @@ class Searches(unittest.TestCase):
 
     def test_start_differs_from_base(self):
         # starting on the better branch with a point spare (f7 is in reach), the edit budget counts from the start
-        s, (alloc, _, _) = self.run_search(search2.Search2, start=({1: 0, 2: 0, 5: 0}, {}))
+        start = ({1: 0, 2: 0, 5: 0}, {})
+        s, (alloc, _, _) = self.run_search(search2.Search2, start=start, budget_from=start)
         self.assertEqual(sorted(alloc), [1, 2, 5, 6])
         self.assertEqual(s.edits(alloc, {}), 0)
 
@@ -380,8 +386,8 @@ class BrokenStart(unittest.TestCase):
         t = T.Tree(BROKEN_NODES, 1)
         base = {1: 0, 2: 0, 3: 0, 4: 0, 6: 0}
         s = search2.Search2(FakePool(base, {2: 10, 5: 1}, {3: 10, 4: 10, 6: 10}), t, base, {}, [], 'sum', 1.0, 10, 4,
-                            {'shared': 4}, log=lambda *_: None, start=({1: 0, 2: 0, 5: 0}, {}), repairs=0,
-                            restarts=0)
+                            {'shared': 4}, log=lambda *_: None, start=({1: 0, 2: 0, 5: 0}, {}),
+                            budget_from=({1: 0, 2: 0, 5: 0}, {}), repairs=0, restarts=0)
         alloc, _, steps = s.run()
         self.assertEqual(sorted(alloc), [1, 2, 3, 4, 6])
         self.assertTrue(any(st.get('closer') for st in steps))
@@ -425,6 +431,115 @@ class Titles(unittest.TestCase):
         # PoB drops most of the tree when a Spec title holds '>'
         with self.assertRaises(ValueError):
             buildxml.write_spec('', 1, {}, {}, title='EHP>=95%')
+
+
+def bench_run(task, seed, final, evals, seconds=10.0):
+    return {'task': task, 'seed': seed, 'algo': 'v2', 'final': final, 'evals': evals, 'seconds': seconds,
+            'build_value': 100.0, 'trajectory': [[seconds, evals, final]], 'timing': {'pob': seconds / 2}}
+
+
+class Identical(unittest.TestCase):
+    def doc(self, runs, **head):
+        return dict({'build': 'b.xml', 'edits': 10, 'summary': {'improve/v2': {'seconds_mean': 9.0}}}, runs=runs,
+                    **head)
+
+    def test_time_alone_is_not_a_difference(self):
+        a = self.doc([bench_run('improve', 1, 110.0, 500, 10.0)])
+        b = self.doc([bench_run('improve', 1, 110.0, 500, 7.5)])
+        b['summary']['improve/v2']['seconds_mean'] = 6.0
+        self.assertEqual(identical.differences(a, b), [])
+
+    def test_a_different_value_or_evaluation_count_is(self):
+        a = self.doc([bench_run('improve', 1, 110.0, 500)])
+        for run in (bench_run('improve', 1, 110.5, 500), bench_run('improve', 1, 110.0, 501)):
+            self.assertEqual(len(identical.differences(a, self.doc([run]))), 1)
+
+    def test_a_run_in_one_file_only_counts_both_ways(self):
+        a = self.doc([bench_run('improve', 1, 110.0, 500), bench_run('improve', 2, 111.0, 500)])
+        b = self.doc([bench_run('improve', 1, 110.0, 500)])
+        self.assertEqual(len(identical.differences(a, b)), 1)
+        self.assertEqual(len(identical.differences(b, a)), 1)
+
+    def test_other_settings_are_a_difference(self):
+        a = self.doc([bench_run('improve', 1, 110.0, 500)])
+        b = self.doc([bench_run('improve', 1, 110.0, 500)], restarts=6)
+        self.assertEqual(identical.differences(a, b), ['setting restarts: None -> 6'])
+
+    def test_rows_match_by_scenario(self):
+        a = {'rows': [{'scenario': 'keep', 'value': 1.0, 'evals': 5, 'seconds': 3.0}], 'search_seconds': 10.0}
+        b = {'rows': [{'scenario': 'keep', 'value': 1.0, 'evals': 5, 'seconds': 2.0}], 'search_seconds': 8.0}
+        self.assertEqual(identical.differences(a, b), [])
+        b['rows'][0]['evals'] = 6
+        self.assertEqual(len(identical.differences(a, b)), 1)
+
+
+class Compare(unittest.TestCase):
+    def summary(self, gains, evals):
+        return compare.summary([(g, evals) for g in gains])
+
+    def test_unmatched_compute_cannot_conclude(self):
+        v = compare.verdict('a', self.summary([10, 11, 12], 5000), 'b', self.summary([1, 2, 3], 3000))
+        self.assertTrue(v.startswith('cannot conclude: compute not matched'), v)
+
+    def test_too_few_seeds_cannot_conclude(self):
+        v = compare.verdict('a', self.summary([10, 11], 5000), 'b', self.summary([1, 2, 3], 5000))
+        self.assertTrue(v.startswith('cannot conclude: fewer than 3 seeds (a)'), v)
+
+    def test_overlapping_ranges_are_no_difference(self):
+        v = compare.verdict('a', self.summary([20, 22, 26], 5000), 'b', self.summary([23, 23.5, 24], 4800))
+        self.assertTrue(v.startswith('no difference'), v)
+
+    def test_separate_ranges_name_the_better_one(self):
+        v = compare.verdict('a', self.summary([1, 2, 3], 5000), 'b', self.summary([5, 6, 7], 5200))
+        self.assertEqual(v, 'b is better than a')
+
+    def test_topdown_rows_group_by_method(self):
+        doc = {'base': {'value': 100.0}, 'rows': [{'run': 'topdown_s1', 'value': 110.0, 'evals': 9},
+                                                  {'run': 'search2_s1', 'value': 105.0, 'evals': 8},
+                                                  {'run': 'topdown_s2', 'value': 120.0, 'evals': 9}]}
+        g = compare.groups(doc)['']
+        self.assertEqual(sorted(g), ['search2', 'topdown'])
+        self.assertEqual([round(x) for x, _ in g['topdown']], [10, 20])
+
+
+class Deliver(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.builds = os.path.join(self.tmp.name, 'Builds')
+        os.makedirs(self.builds)
+        self.src = os.path.join(self.tmp.name, 'out.xml')
+        self.write(self.src, '<PathOfBuilding2/>')
+        self.log = os.path.join(self.tmp.name, 'delivered.tsv')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, path, text):
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    def test_a_new_name_is_written_and_logged(self):
+        out = deliver.deliver(self.src, 'bc_p7_gems', self.builds, 'gems for page 7', self.log)
+        self.assertEqual(os.path.basename(out), 'bc_p7_gems.xml')
+        with open(self.log, encoding='utf-8') as f:
+            self.assertIn('bc_p7_gems.xml', f.read())
+
+    def test_an_existing_file_is_kept_and_the_copy_gets_the_next_version(self):
+        self.write(os.path.join(self.builds, 'bc_p7_gems.xml'), 'old')
+        self.write(os.path.join(self.builds, 'bc_p7_gems_v2.xml'), 'old')
+        out = deliver.deliver(self.src, 'bc_p7_gems.xml', self.builds, 'n')
+        self.assertEqual(os.path.basename(out), 'bc_p7_gems_v3.xml')
+        with open(os.path.join(self.builds, 'bc_p7_gems.xml'), encoding='utf-8') as f:
+            self.assertEqual(f.read(), 'old')
+        self.assertEqual(deliver.free_name(self.builds, 'bc_p7_gems_v2'), 'bc_p7_gems_v4.xml')
+
+    def test_the_users_names_and_non_ascii_are_refused(self):
+        with self.assertRaises(deliver.DeliveryError):
+            deliver.deliver(self.src, 'My Build', self.builds, 'n')
+        self.write(self.src, '<PathOfBuilding2 title="\u706b"/>')
+        with self.assertRaises(deliver.DeliveryError):
+            deliver.deliver(self.src, 'bc_x', self.builds, 'n')
+        self.assertEqual(os.listdir(self.builds), [])
 
 
 if __name__ == '__main__':
