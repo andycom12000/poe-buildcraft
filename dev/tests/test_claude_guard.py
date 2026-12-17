@@ -70,8 +70,30 @@ class Git(unittest.TestCase):
                     'git status && git log -1'):
             self.assertIsNone(self.v(cmd), cmd)
 
+    def test_git_bash_and_windows_paths_are_resolved(self):
+        self.assertTrue(self.v('cd /c/work/main && git add -A', cwd='wt'))
+        self.assertTrue(self.v('git -C C:/work/main commit -am x', cwd='wt'))
+        self.assertIsNone(self.v('cd /c/work/wt && git add -A', cwd='main'))
+
+    def test_here_document_bodies_are_not_commands(self):
+        self.assertIsNone(self.v("git commit -F - <<'EOF'\ngit add -A\ngit stash\nEOF"))
+
     def test_powershell_commands_are_read_too(self):
         self.assertTrue(self.v('Set-Location ..\\main; git add -A', cwd='wt', posix=False))
+
+
+class Config(unittest.TestCase):
+    def test_a_broken_or_missing_config_means_no_builds_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'local.json')
+            self.assertEqual(G.builds_dirs(path), [])
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('{not json')
+            self.assertEqual(G.builds_dirs(path), [])
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('["a list"]')
+            self.assertEqual(G.builds_dirs(path), [])
+        self.assertTrue(G.verdict('Bash', {'command': 'cat D:/x/Settings.xml'}, tmp, []))
 
 
 class Checkouts(unittest.TestCase):

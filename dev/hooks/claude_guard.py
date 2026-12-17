@@ -12,7 +12,11 @@ Blocks
       git stash, git stash pop, git stash push without -m: the stash stack is shared by every worktree.
       git add -A / --all / -u / --update / . / :/ and git commit -a / --all (-am ...) in the main checkout, which
       other sessions use with changes of their own not committed yet.
-Shell commands are matched by text, like the plugin's guard: a script that runs git itself is not caught.
+Shell commands are matched by text, like the plugin's guard: a script that runs git itself is not caught;
+here-document bodies are not commands; cd and git -C targets resolve like the plugin guard's paths (/c/..., ~, $VAR).
+A broken .buildcraft/local.json counts as no Builds folder (the Settings.xml and git rules still hold). Any other
+failure of this script lets the call through, as Claude Code does for every exit code but 2: a bug here must not
+stop every tool call.
 """
 import json
 import os
@@ -69,13 +73,22 @@ def is_main_checkout(path):
     return os.path.normcase(common_dir(root)) == os.path.normcase(common_dir(ROOT))
 
 
-def local_config():
-    main = os.path.dirname(common_dir(ROOT))
-    path = os.path.join(main, '.buildcraft', 'local.json')
-    if not os.path.isfile(path):
-        return {}
-    with open(path, encoding='utf-8') as f:
-        return json.load(f)
+def config_path():
+    return os.path.join(os.path.dirname(common_dir(ROOT)), '.buildcraft', 'local.json')
+
+
+def builds_dirs(path=None):
+    """"pob_builds" of the main checkout's .buildcraft/local.json; [] when it is missing or broken."""
+    try:
+        with open(path or config_path(), encoding='utf-8') as f:
+            dirs = json.load(f).get('pob_builds') or []
+        return [d for d in dirs if isinstance(d, str) and d]
+    except (OSError, ValueError, AttributeError, IndexError):
+        return []
+
+
+def resolve(target, cwd):
+    return guard._resolve(target, cwd) or os.path.join(cwd, target)
 
 
 def words(segment, posix):
@@ -87,19 +100,19 @@ def words(segment, posix):
 
 def git_verdict(cmd, cwd, posix=True, main_checkout=is_main_checkout):
     """The reason to block a shell command for its git stash / add / commit, or None."""
-    for seg in SPLIT.split(cmd):
+    for seg in SPLIT.split(guard._drop_heredocs(cmd)):
         w = [x.strip('"\'') for x in words(seg, posix)]
         if not w:
             continue
         if w[0].lower() in ('cd', 'pushd', 'set-location', 'sl', 'chdir') and len(w) > 1:
-            cwd = os.path.join(cwd, os.path.expanduser(w[1]))
+            cwd = resolve(w[1], cwd)
             continue
         if os.path.basename(w[0]).lower() not in ('git', 'git.exe'):
             continue
         where, i = cwd, 1
         while i < len(w) and w[i].startswith('-'):
             if w[i] == '-C' and i + 1 < len(w):
-                where = os.path.join(where, w[i + 1])
+                where = resolve(w[i + 1], where)
                 i += 1
             elif w[i] == '-c':
                 i += 1
@@ -143,7 +156,7 @@ def main():
     tool, args = event.get('tool_name') or '', event.get('tool_input') or {}
     cwd = event.get('cwd') or os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd()
     needs_builds = tool in guard.FILE_TOOLS or tool in ('Bash', 'PowerShell')
-    builds = local_config().get('pob_builds', []) if needs_builds else []
+    builds = builds_dirs() if needs_builds else []
     why = verdict(tool, args, cwd, builds)
     if why:
         sys.stderr.write('Blocked by dev/hooks/claude_guard.py: %s\n' % why)
