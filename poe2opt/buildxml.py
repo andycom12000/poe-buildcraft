@@ -4,6 +4,7 @@ A tree here is a Tree state: alloc {node id: mode} (mode 0 shared, 1/2/3 weapon 
 for attribute nodes ("Strength", "Dexterity", "Intelligence").
 """
 import re
+from xml.sax import saxutils
 
 ATTR_KEYS = (('Strength', 'strNodes'), ('Dexterity', 'dexNodes'), ('Intelligence', 'intNodes'))
 SPEC_RE = re.compile(r'<Spec\b[^>]*?(?:/>|>.*?</Spec>)', re.S)
@@ -143,6 +144,78 @@ def set_skill_sets(xml, skill_set_id, first_gem_sets):
 
     body = re.sub(r'(<Skill\b[^>]*>)(.*?)</Skill>', fix, xml[a:b], flags=re.S)
     return xml[:a] + body + xml[b:], found
+
+
+XML_ENT = {'&apos;': "'", '&quot;': '"'}
+
+
+def _text(value):
+    """An attribute value as text (PoB writes Vilenta&apos;s)."""
+    return saxutils.unescape(value, XML_ENT) if value is not None else None
+
+
+def _xml(text):
+    return saxutils.escape(str(text), {"'": '&apos;', '"': '&quot;'})
+
+
+SKILL_RE = re.compile(r'<Skill\b[^>]*?(?:/>|>(.*?)</Skill>)', re.S)
+GEM_RE = re.compile(r'<Gem\b[^>]*?/>', re.S)
+# attributes that belong to the gem a tag held, not to a support put in its place
+GEM_OWN = ('skillMinion', 'skillMinionCalcs', 'skillMinionItemSet', 'skillMinionItemSetCalcs', 'skillMinionSkill',
+           'skillMinionSkillCalcs', 'skillPart', 'skillPartCalcs', 'skillStageCount', 'skillStageCountCalcs',
+           'skillMineCount', 'skillMineCountCalcs', 'note')
+
+
+def group_gems(xml, skill_set_id):
+    """[[gem nameSpec, ...] per <Skill> of the SkillSet, in file order]."""
+    a, b = skill_set_body(xml, skill_set_id)
+    return [[_text(_attr(g, 'nameSpec')) for g in GEM_RE.findall(m.group(1) or '')]
+            for m in SKILL_RE.finditer(xml[a:b])]
+
+
+def set_gems(xml, skill_set_id, changes):
+    """xml with support gems swapped in SkillSet skill_set_id. changes: [(group gem names, slot, gem)]: the group whose
+    gems are exactly those names (in order), its slot-th gem (from 1, as in PoB's gemList), and gem {name, gameId,
+    variantId, skillId, level} to put there, or None to disable the gem. Raises ValueError when no group or more than
+    one has those gems, or the slot is past the group's gems."""
+    a, b = skill_set_body(xml, skill_set_id)
+    body = xml[a:b]
+    groups = [(m.start(1), m.end(1)) for m in SKILL_RE.finditer(body) if m.group(1) is not None]
+    by_names = {}
+    for s, e in groups:
+        names = tuple(_text(_attr(g, 'nameSpec')) for g in GEM_RE.findall(body[s:e]))
+        by_names.setdefault(names, []).append((s, e))
+    edits = {}            # (start, end) of a group body -> {slot: gem}
+    for names, slot, gem in changes:
+        found = by_names.get(tuple(names), [])
+        if len(found) != 1:
+            raise ValueError('%d socket groups with the gems %s' % (len(found), list(names)))
+        edits.setdefault(found[0], {})[slot] = gem
+    for (s, e), slots in sorted(edits.items(), reverse=True):
+        tags = list(GEM_RE.finditer(body[s:e]))
+        out, last = [], 0
+        for n, m in enumerate(tags, 1):
+            out.append(body[s:e][last:m.start()])
+            tag = m.group(0)
+            if n in slots:
+                gem = slots[n]
+                if gem is None:
+                    tag = _set_attr(tag, 'enabled', 'false')
+                else:
+                    for k in GEM_OWN:
+                        tag = re.sub(r'\s%s="[^"]*"' % k, '', tag)
+                    for k, v in (('nameSpec', gem['name']), ('gemId', gem['gameId']), ('variantId', gem['variantId']),
+                                 ('skillId', gem['skillId']), ('level', gem.get('level', 1)), ('quality', 0),
+                                 ('enabled', 'true')):
+                        tag = _set_attr(tag, k, _xml(v))
+            out.append(tag)
+            last = m.end()
+        missing = [n for n in slots if n > len(tags)]
+        if missing:
+            raise ValueError('slot %s past the group\'s %d gems' % (missing, len(tags)))
+        out.append(body[s:e][last:])
+        body = body[:s] + ''.join(out) + body[e:]
+    return xml[:a] + body + xml[b:]
 
 
 def set_config(xml, settings):

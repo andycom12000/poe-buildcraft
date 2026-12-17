@@ -1,5 +1,6 @@
-"""poe2opt pieces that need no PoB: tree rules (tree.py), the lint's structural layer, build file rewriting, and the
-tools that check results (identical.py, compare.py), deliver.py, the statistics of linearity.py and suite.py's table."""
+"""poe2opt pieces that need no PoB: tree rules (tree.py), the lint's structural layer, build file rewriting (passives
+and support gems), the tools that check results (identical.py, compare.py), deliver.py, the statistics of
+linearity.py, suite.py's table and gems.py's rules for which supports may go where."""
 import os
 import sys
 import tempfile
@@ -11,6 +12,7 @@ sys.path.insert(0, os.path.join(ROOT, 'poe2opt'))
 import buildxml  # noqa: E402
 import compare  # noqa: E402
 import deliver  # noqa: E402
+import gems  # noqa: E402
 import identical  # noqa: E402
 import linearity  # noqa: E402
 import lint  # noqa: E402
@@ -593,6 +595,81 @@ class Suite(unittest.TestCase):
     def test_shake_follows_the_budget(self):
         self.assertEqual(suite.shake_for(10), (3, 6))
         self.assertEqual(suite.shake_for(suite.UNLIMITED), (12, 24))
+
+
+GEM_XML = ('<PathOfBuilding2><Skills activeSkillSet="1"><SkillSet id="1">'
+           '<Skill enabled="true" slot="Weapon 1"><Gem nameSpec="Spark" gemId="g/Spark" skillId="SparkPlayer" '
+           'level="20" quality="0" enabled="true"/>'
+           '<Gem nameSpec="Vilenta&apos;s Propulsion" gemId="g/Vil" variantId="Vil" skillId="SupportVil" level="1" '
+           'quality="0" enabled="true" note="x"/><Gem nameSpec="Freeze" gemId="g/Fr" '
+           'variantId="Fr" skillId="SupportFr" level="1" quality="0" enabled="true"/></Skill>'
+           '<Skill enabled="true"><Gem nameSpec="Orb of Storms" gemId="g/Orb"/><Gem nameSpec="Freeze" gemId="g/Fr"/>'
+           '</Skill><Skill enabled="true"/></SkillSet>'
+           '<SkillSet id="2"><Skill enabled="true"><Gem nameSpec="Spark" gemId="g/Spark"/>'
+           '<Gem nameSpec="Vilenta&apos;s Propulsion" gemId="g/Vil"/><Gem nameSpec="Freeze" gemId="g/Fr"/></Skill>'
+           '</SkillSet></Skills></PathOfBuilding2>')
+SPARK = ['Spark', "Vilenta's Propulsion", 'Freeze']
+
+
+class GemRules(unittest.TestCase):
+    def test_set_gems_swaps_and_disables_in_the_set_only(self):
+        ef = {'name': "Ele'Focus", 'gameId': 'g/EF', 'variantId': 'EF', 'skillId': 'SupportEF', 'level': 1}
+        xml = buildxml.set_gems(GEM_XML, 1, [(SPARK, 2, ef), (SPARK, 3, None)])
+        self.assertEqual(buildxml.group_gems(xml, 1), [['Spark', "Ele'Focus", 'Freeze'], ['Orb of Storms', 'Freeze'],
+                                                       []])
+        self.assertIn('nameSpec="Ele&apos;Focus" gemId="g/EF" variantId="EF" skillId="SupportEF" level="1" '
+                      'quality="0" enabled="true"/>', xml)
+        self.assertNotIn('note="x"', xml)
+        self.assertIn('skillId="SupportFr" level="1" quality="0" enabled="false"/>', xml)
+        self.assertEqual(buildxml.group_gems(xml, 2), [SPARK])
+        self.assertEqual(xml.count('enabled="false"'), 1)
+
+    def test_set_gems_refuses_what_it_cannot_find(self):
+        with self.assertRaises(ValueError):
+            buildxml.set_gems(GEM_XML, 1, [(['Spark', 'Freeze'], 2, None)])
+        with self.assertRaises(ValueError):
+            buildxml.set_gems(GEM_XML, 1, [(SPARK, 4, None)])
+
+    def test_normalize_keeps_the_builds_gems_in_their_slots(self):
+        orig = {(1, 2): 'A', (1, 3): 'B', (2, 2): 'C'}
+        state = {(1, 2): 'D', (1, 3): 'A', (2, 2): 'C'}
+        self.assertEqual(gems.normalize(orig, state), {(1, 2): 'A', (1, 3): 'D', (2, 2): 'C'})
+        self.assertEqual(gems.group_changes(orig, state), {1: (['B'], ['D'])})
+        self.assertEqual(gems.changes(orig, gems.normalize(orig, state)), [[1, 3, 'D']])
+
+    def test_allowed(self):
+        group = {'gems': [{'slot': 1, 'key': 'act', 'enabled': True, 'family': None},
+                          {'slot': 2, 'key': 'A', 'enabled': True, 'family': ['F']},
+                          {'slot': 3, 'key': 'B', 'enabled': True, 'family': None},
+                          {'slot': 4, 'key': 'off', 'enabled': False, 'family': ['G']}]}
+        meta = {'A': {'key': 'A', 'family': ['F']}, 'A2': {'key': 'A2', 'family': ['F']},
+                'C': {'key': 'C', 'family': None}, 'G2': {'key': 'G2', 'family': ['G']},
+                'L': {'key': 'L', 'family': None, 'lineage': True}}
+        state = {(1, 2): 'A', (1, 3): 'B'}
+        self.assertTrue(gems.allowed(state, (1, 3), meta['C'], group, meta))
+        self.assertFalse(gems.allowed(state, (1, 3), meta['A2'], group, meta))     # A's family is in slot 2
+        self.assertTrue(gems.allowed(state, (1, 2), meta['A2'], group, meta))      # unless it replaces A
+        self.assertFalse(gems.allowed(state, (1, 3), meta['A'], group, meta))      # already in the group
+        self.assertFalse(gems.allowed(state, (1, 3), meta['L'], group, meta))      # lineage
+        self.assertTrue(gems.allowed(state, (1, 3), meta['G2'], group, meta))      # a disabled gem does not count
+
+    def test_tighter(self):
+        def res(**g):
+            return {'groups': [dict({'TotalEHP': 100, 'Str': 50, 'ReqStr': 40, 'Dex': 0, 'ReqDex': 0, 'Int': 0,
+                                     'ReqInt': 0, 'SpiritUnreserved': 0, 'FireResist': 75, 'ColdResist': 75,
+                                     'LightningResist': 75, 'ManaRegenRecovery': 10, 'ManaPerSecondCost': 5}, **g)]}
+        base = res()
+        self.assertEqual(gems.tighter(base, res(ReqStr=30, ManaPerSecondCost=4), 'sum'), [])
+        self.assertEqual(gems.tighter(base, res(ReqStr=55, ManaPerSecondCost=6), 'sum'), ['Str', 'Mana'])
+        self.assertEqual(gems.tighter(base, res(ReqStr=45), 'sum'), [])     # still no shortfall
+
+    def test_max_rel_diff_compares_shared_fields(self):
+        a = {'groups': [{'X': 100, 'Y': 1}, {'X': 50}]}
+        b = {'groups': [{'X': 100, 'Y': 1, 'Z': 7}, {'X': 55}]}
+        d, f = gems.max_rel_diff(a, b)
+        self.assertAlmostEqual(d, 5 / 55)
+        self.assertEqual(f, 'X')
+        self.assertEqual(gems.max_rel_diff(a, a), (0.0, None))
 
 
 if __name__ == '__main__':

@@ -9,15 +9,20 @@
 -- Commands (field "cmd")
 --   load   {path}                         load a single-loadout build file; answers the build summary
 --   tree   {}                             every passive node: id, type, name, stats, links, flags
---   eval   {add, remove, groups, ehp, accel}
+--   eval   {add, remove, gems, groups, ehp, accel}
 --          add     [[id, mode, attr], ...]  mode 0 shared, 1/2/3 weapon set; attr "Strength"/"Dexterity"/
 --                                         "Intelligence" for an attribute node, or null
 --          remove  [id, ...]               allocated nodes to drop (a node whose mode or attribute changes is in
 --                                         both lists)
+--          gems    [[group, slot, key], ...] the support at gemList[slot] of a socket group becomes data.gems[key]
+--                                         (null: disabled), for this call only (gems.py)
 --          groups  [socket group index, ...] one fast calculation per group (the DPS skills)
 --          ehp     compute EHP in the first group's calculation
 --          accel   null, or a table of PoB accelerate flags
 --          reset   start a new calculator first (accelerated calls otherwise reuse the previous call's environment)
+--   gems   {groups}                       the socket groups and their gems; for the groups asked, every support
+--                                         PoB lets support one of their active skills, with its stats no stat map knows
+--                                         and the build's config inputs that only it reads
 --   full   {groups}                       the GUI's own full calculation of the loaded build, once per group
 --   reload {path, groups}                 load, then full: one round trip for a fidelity check
 --   check  {}                             PoB's own view of the loaded tree: point counts, nodes it cannot reach
@@ -176,6 +181,129 @@ local function variant(id, attr)
 	return v
 end
 
+-- Support gem changes for eval: [[group, slot, key or null], ...]. The gem at gemList[slot] of socket group `group`
+-- (an index of the summary) becomes the support data.gems[key], or is disabled (null). undo collects what to put
+-- back: the original gem instances themselves, since PoB matches skills to gems by table identity.
+local function supportInstance(key)
+	local gd = build.data.gems[key]
+	assert(gd and gd.grantedEffect and gd.grantedEffect.support, "gems: not a support gem: " .. tostring(key))
+	return {
+		nameSpec = gd.name, gemId = key, gemData = gd, level = build.skillsTab:ProcessGemLevel(gd), quality = 0,
+		enabled = true, enableGlobal1 = true, enableGlobal2 = true, count = 1, corrupted = false, corruptLevel = 0,
+		-- PoB counts each group's supports (5 attribute requirement each, Red/Green/BlueSupportGems) from
+		-- supportEffect, which only a MAIN calculation sets: give the new gem what that count reads
+		supportEffect = { grantedEffect = gd.grantedEffect },
+	}
+end
+
+local function applyGems(changes, undo)
+	for _, c in ipairs(changes or { }) do
+		local g = build.skillsTab.socketGroupList[c[1]]
+		assert(g, "gems: no socket group " .. tostring(c[1]))
+		local old = g.gemList[c[2]]
+		local oge = old and old.gemData and old.gemData.grantedEffect
+		assert(oge and oge.support, "gems: slot " .. tostring(c[2]) .. " of group " .. c[1] .. " is not a support")
+		undo[#undo + 1] = { g.gemList, c[2], old }
+		if c[3] == nil or c[3] == json.null then
+			g.gemList[c[2]] = { nameSpec = old.nameSpec, gemId = old.gemId, gemData = old.gemData, level = old.level,
+				quality = old.quality or 0, enabled = false, enableGlobal1 = true, enableGlobal2 = true, count = 1,
+				corrupted = false, corruptLevel = 0 }
+		else
+			g.gemList[c[2]] = supportInstance(c[3])
+		end
+	end
+end
+
+local function undoGems(undo)
+	for i = #undo, 1, -1 do
+		local u = undo[i]
+		u[1][u[2]] = u[3]
+	end
+end
+
+-- Stats of a granted effect that no stat map knows: PoB skips them without a word (CalcActiveSkill mergeStatSet)
+local function unmappedStats(ge)
+	local miss, seen = { }, { }
+	for _, set in ipairs(ge.statSets or { }) do
+		local map = set.statMap or { }
+		local function see(stat)
+			if stat and not seen[stat] then
+				seen[stat] = true
+				if not map[stat] then miss[#miss + 1] = stat end
+			end
+		end
+		for _, st in ipairs(set.stats or { }) do see(st) end
+		for _, cs in ipairs(set.constantStats or { }) do see(cs[1]) end
+		for _, qs in ipairs(set.qualityStats or ge.qualityStats or { }) do see(qs[1]) end
+	end
+	return miss
+end
+
+-- The build's config inputs that only the gem `name` reads (ConfigOptions entries with ifSkill = name): PoB hides
+-- them until the gem is in the build, but applies them all the same, so a gem put in turns them on unseen.
+local function gemConfig(name)
+	local out = { }
+	for _, v in ipairs(require("Modules.ConfigOptions")) do
+		local hit = v.ifSkill == name
+		if type(v.ifSkill) == "table" then
+			for _, s in ipairs(v.ifSkill) do hit = hit or s == name end
+		end
+		local val = hit and v.var and build.configTab.input[v.var]
+		if val and val ~= 0 and val ~= "" then
+			out[#out + 1] = { var = v.var, label = v.label, value = val }
+		end
+	end
+	return out
+end
+
+-- The socket groups and their gems; for the groups asked (cmd.groups), every support PoB would let support one of
+-- the group's active skills (as the GUI's gem list filters them), with what the optimizer needs to judge it.
+local function gemInfo(cmd)
+	local groups = { }
+	for i, g in ipairs(build.skillsTab.socketGroupList) do
+		local gems = { }
+		for s, gem in ipairs(g.gemList) do
+			local gd = gem.gemData
+			local ge = gd and gd.grantedEffect
+			gems[#gems + 1] = {
+				slot = s, key = gem.gemId, name = gem.nameSpec, enabled = gem.enabled ~= false,
+				support = (ge and ge.support) and true or false, color = ge and ge.color, family = gd and gd.gemFamily,
+				lineage = (ge and ge.isLineage) and true or false, level = gem.level, quality = gem.quality,
+			}
+		end
+		groups[#groups + 1] = { index = i, label = g.label, source = g.source, slot = g.slot,
+			enabled = g.enabled ~= false, gems = gems }
+	end
+	local candidates = { }
+	for _, gi in ipairs(cmd.groups or { }) do
+		local g = build.skillsTab.socketGroupList[gi]
+		assert(g, "gems: no socket group " .. tostring(gi))
+		local skills = g.displaySkillList or { }
+		local list = { }
+		for key, gd in pairs(build.data.gems) do
+			local ge = gd.grantedEffect
+			if ge and ge.support and not ge.legacy and not ge.fromItem and not ge.fromTree then
+				local ok = false
+				for _, skill in ipairs(skills) do
+					if calcLib.canGrantedEffectSupportActiveSkill(ge, skill) then ok = true break end
+				end
+				if ok then
+					list[#list + 1] = {
+						key = key, name = gd.name, gameId = gd.gameId, variantId = gd.variantId,
+						skillId = gd.grantedEffectId, color = ge.color, family = gd.gemFamily,
+						lineage = ge.isLineage and true or false, description = ge.description,
+						level = build.skillsTab:ProcessGemLevel(gd), unmapped = unmappedStats(ge),
+						config = gemConfig(gd.name),
+					}
+				end
+			end
+		end
+		table.sort(list, function(a, b) return a.key < b.key end)
+		candidates[tostring(gi)] = list
+	end
+	return { groups = groups, candidates = candidates }
+end
+
 local function evaluate(cmd)
 	local spec = build.spec
 	if cmd.reset then
@@ -206,7 +334,9 @@ local function evaluate(cmd)
 	local groups = cmd.groups or { build.mainSocketGroup }
 	local accel = cmd.accel ~= json.null and cmd.accel or nil
 	local res = { groups = { } }
+	local gemUndo = { }
 	local ok, err = pcall(function()
+		applyGems(cmd.gems ~= json.null and cmd.gems or nil, gemUndo)
 		for i, g in ipairs(groups) do
 			local override = { addNodes = addNodes, removeNodes = removeNodes, mainSocketGroup = g }
 			local skipEHP = not (i == 1 and cmd.ehp)
@@ -225,6 +355,7 @@ local function evaluate(cmd)
 			end
 		end
 	end)
+	undoGems(gemUndo)
 	for i = #restore, 1, -1 do
 		restore[i][1].allocMode = restore[i][2]
 	end
@@ -305,6 +436,7 @@ local handlers = {
 	end,
 	tree = treeDump,
 	eval = evaluate,
+	gems = gemInfo,
 	-- what the build is made of, for mechanics.py: gems (tags, skill types) of the enabled groups, equipped items
 	-- (name, rarity, mod lines) and the active config's inputs
 	mech = function(cmd)
