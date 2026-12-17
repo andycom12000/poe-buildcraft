@@ -25,7 +25,7 @@ import objective as O  # noqa: E402
 import search2  # noqa: E402
 import tree as T  # noqa: E402
 from fidelity import dps_groups  # noqa: E402
-from optimize import check_file, describe  # noqa: E402
+from optimize import check_file, check_pages, describe  # noqa: E402
 
 
 def main():
@@ -103,6 +103,10 @@ def main():
         out, r['page'] = buildxml.add_spec(out, spec, r['alloc'], r['attrs'], title)
     out_xml = os.path.join(cfg['work'], '%s.xml' % a.out)
     buildxml.save(out_xml, out)
+    paged = [r for r in rows if 'page' in r]
+    page_diff = check_pages(cfg, out_xml, {r['page']: r['final'] for r in paged}, groups)
+    for r in paged:
+        r['page_reload_diff'] = page_diff[r['page']]
 
     pts = [(base_value, base_ehp)] + [(r['value'], r['ehp']) for r in rows]
     dom = O.dominated(pts)
@@ -115,7 +119,8 @@ def main():
             'EHP>=%d%%' % round(r['floor'] * 100), r['value'], (r['value'] / base_value - 1) * 100, r['ehp'],
             (r['ehp'] / base_ehp - 1) * 100, r['edits'], len(r['lint_errors']), r['page'],
             'dominated' if n in dom else ''))
-    print('search %.0fs; file %s' % (search_seconds, out_xml))
+    print('search %.0fs; file %s; every page reloaded, largest difference %.2g' % (
+        search_seconds, out_xml, max(page_diff.values(), default=0)))
     for r in rows:
         r.pop('final')
         r['alloc'] = sorted(r['alloc'].items())

@@ -33,7 +33,7 @@ import lint as L  # noqa: E402
 import search2  # noqa: E402
 import tree as T  # noqa: E402
 from fidelity import dps_groups  # noqa: E402
-from optimize import check_file, describe  # noqa: E402
+from optimize import check_file, check_pages, describe  # noqa: E402
 
 
 def slug(name):
@@ -134,6 +134,9 @@ def main():
             final = srch.evaluate([(alloc, attrs)])[0]
             broken = srch.limits.broken(final)
             k = next((i for i in ks if tr.nodes[i]['dn'] == name), None)
+            if ks & set(alloc) != keys:
+                raise RuntimeError('%s: the tree holds keystones %s' % (
+                    label, sorted(tr.nodes[i]['dn'] for i in ks & set(alloc))))
             add, remove = T.diff(st['alloc'], st['attrs'], alloc, attrs)
             rows.append({
                 'scenario': label, 'keystone': name if label != 'keep' else None,
@@ -167,6 +170,10 @@ def main():
         out, r['page'] = buildxml.add_spec(out, spec, r['alloc'], r['attrs'], title)
     out_xml = os.path.join(cfg['work'], '%s.xml' % a.out)
     buildxml.save(out_xml, out)
+    paged = [r for r in rows if 'page' in r]
+    page_diff = check_pages(cfg, out_xml, {r['page']: r['final'] for r in paged}, groups)
+    for r in paged:
+        r['page_reload_diff'] = page_diff[r['page']]
 
     print('\n%-28s %10s %8s %8s %6s %5s %5s  %s' % ('scenario', a.objective, 'change', 'EHP', 'edits', 'lint', 'page',
                                                    'keystone text'))
@@ -177,7 +184,8 @@ def main():
             ('' if r['allowed'] else '[misses %s] ' % ','.join(r['broken'])) + '; '.join(r['text'])[:90]))
     for name, why in skipped:
         print('%-28s %s' % (name, why))
-    print('search %.0fs; file %s' % (search_seconds, out_xml))
+    print('search %.0fs; file %s; every page reloaded, largest difference %.2g' % (
+        search_seconds, out_xml, max(page_diff.values(), default=0)))
     for r in rows:
         r.pop('final')
         r['alloc'] = sorted(r['alloc'].items())

@@ -287,6 +287,10 @@ class Search2(Search):
             for f, x in qvec.items():
                 if (x < 0 if f.startswith('Req') else x > 0):
                     helps.setdefault(f, []).append(j)
+        # on a tree that misses the constraints, paths that only help with them are moves too
+        mending = set()
+        for f in self.limits.missed(cvec):
+            mending.update(helps.get(f, ()))
         R0 = self.tr.removable(alloc)   # once per round; each use below adjusts it
         cheap = {}          # value lost by the cheapest one-point refund, per pool
         for m in near:
@@ -297,8 +301,8 @@ class Search2(Search):
             # first pass: every gaining path with the refund planned on the tree without it (cheap, shared)
             plans = {}
             est = []
-            for m_, path, pa, dv, dvec in allp:
-                if m_ != m or dv <= 0:
+            for j, (m_, path, pa, dv, dvec) in enumerate(allp):
+                if m_ != m or (dv <= 0 and j not in mending):
                     continue
                 r = max(0, len(path) - spare)
                 if r not in plans:
@@ -363,8 +367,10 @@ class Search2(Search):
 
     def choose(self, cur_value, moves, cur=None):
         """PoB evaluates the best estimates, `verify` at a time; the best allowed improvement of the first batch that
-        has one, or None. When the current tree (cur) misses the constraints (a keystone scenario's start), estimates
-        are measured against its own marked-down score, and any allowed tree is an improvement."""
+        has one, or None. When the current tree (cur) misses the constraints (a keystone scenario's start, a tree grown
+        from nothing), estimates are measured against its own marked-down score, any allowed tree is an improvement,
+        and if none is allowed the one with the best marked-down score, if better than the current tree's: the search
+        walks towards the constraints a move at a time."""
         ok = cur is None or not self.limits.broken(cur)
         here = 0.0 if ok else self.score(0.0, O.con_vector(cur, self.kind), cur_value)
         ranked = []
@@ -376,18 +382,23 @@ class Search2(Search):
             if [f for f in L.structural(self.tr, a, at) if f[0] == L.ERROR]:
                 continue
             ranked.append((est, a, at, info))
+        closer = None       # current tree broken and nothing allowed yet: the one that misses by the least
         for c in range(0, len(ranked), self.verify):
             batch = ranked[c:c + self.verify]
             best = None
             for (est, a, at, info), res in zip(batch, self.evaluate([(a, at) for _, a, at, _ in batch])):
-                if self.limits.broken(res):
-                    continue
                 v = self.value(res)
+                if self.limits.broken(res):
+                    if not ok:
+                        sc = self.score(v - cur_value, O.con_vector(res, self.kind), cur_value)
+                        if sc > here + 1e-9 and (closer is None or sc > closer[0]):
+                            closer = (sc, (v, a, at, dict(info, est=est, closer=True), res))
+                    continue
                 if (not ok or v > cur_value * (1 + 1e-6)) and (best is None or v > best[0]):
                     best = (v, a, at, dict(info, est=est), res)
             if best:
                 return best
-        return None
+        return closer[1] if closer else None
 
     # ---- restarts -----------------------------------------------------------------------------------------------
     def con_free(self, i, alloc, attrs):

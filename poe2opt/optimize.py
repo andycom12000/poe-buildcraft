@@ -48,6 +48,22 @@ def check_file(cfg, tr, path, build, limits, groups, final):
     return errs, rel
 
 
+def check_pages(cfg, path, pages, groups):
+    """{page: largest relative CombinedDPS difference} of a build file with several pages: each page made the active one
+    in a copy, which PoB loads afresh; pages: {page number: the result the search saw for it}."""
+    xml = buildxml.load(path)
+    out = {}
+    tmp = os.path.join(cfg['work'], '_page_check.xml')
+    with E.Worker(cfg, log_name='opt_check.log') as w:
+        for n, final in sorted(pages.items()):
+            buildxml.save(tmp, buildxml.select(xml, spec=n))
+            reload = w.call('reload', path=tmp.replace('\\', '/'), groups=groups)
+            out[n] = max(abs(x.get('CombinedDPS', 0) - y.get('CombinedDPS', 0)) / max(y.get('CombinedDPS', 1), 1)
+                         for x, y in zip(final['groups'], reload['groups']))
+    os.remove(tmp)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('build')

@@ -266,15 +266,17 @@ class Objective(unittest.TestCase):
 
 
 class FakePool:
-    """Evaluates a tree as the sum of its nodes' values, the way the worker would answer (differences from the base)."""
-    def __init__(self, base, values):
-        self.base, self.values = base, values
+    """Evaluates a tree as the sum of its nodes' values, the way the worker would answer (differences from the base);
+    TotalEHP is 100 plus the nodes' ehp."""
+    def __init__(self, base, values, ehp=None):
+        self.base, self.values, self.ehp = base, values, ehp or {}
 
     def map(self, items):
         out = []
         for _, q in items:
             alloc = {i for i in self.base if i not in q['remove']} | {a[0] for a in q['add']}
-            out.append({'groups': [{'CombinedDPS': sum(self.values.get(i, 0) for i in alloc), 'TotalEHP': 100}]})
+            out.append({'groups': [{'CombinedDPS': sum(self.values.get(i, 0) for i in alloc),
+                                    'TotalEHP': 100 + sum(self.ehp.get(i, 0) for i in alloc)}]})
         return out
 
 
@@ -340,6 +342,25 @@ class Keystones(unittest.TestCase):
     def test_not_removed_by_default(self):
         self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}), [1, 2, 4])
         self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}, keystones=True), [1, 2, 3])
+
+
+#   S1 - a2 - h3, h4, h6 (notables, EHP +10 each), v5 (notable, value 1)
+BROKEN_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 4, 5, 6], mk='a'), node(3, 'Notable', [2], mk='h3'),
+                node(4, 'Notable', [2], mk='h4'), node(5, 'Notable', [2], mk='v'), node(6, 'Notable', [2], mk='h6')]
+
+
+class BrokenStart(unittest.TestCase):
+    def test_walks_back_within_the_constraints(self):
+        # the build holds the three EHP notables (EHP floor 130); the start has none of them and the value notable.
+        # Without repairs a move adds one notable, so getting back takes three moves, the first two still short
+        t = T.Tree(BROKEN_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 6: 0}
+        s = search2.Search2(FakePool(base, {2: 10, 5: 1}, {3: 10, 4: 10, 6: 10}), t, base, {}, [], 'sum', 1.0, 10, 4,
+                            {'shared': 4}, log=lambda *_: None, start=({1: 0, 2: 0, 5: 0}, {}), repairs=0,
+                            restarts=0)
+        alloc, _, steps = s.run()
+        self.assertEqual(sorted(alloc), [1, 2, 3, 4, 6])
+        self.assertTrue(any(st.get('closer') for st in steps))
 
 
 class Curve(unittest.TestCase):
