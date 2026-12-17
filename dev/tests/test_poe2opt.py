@@ -71,6 +71,31 @@ class TreeRules(unittest.TestCase):
     def test_removable(self):
         self.assertEqual(sorted(tr().removable({1: 0, 2: 0, 3: 0, 4: 0, 5: 0})), [4, 5])
 
+    def test_removable_matches_brute_force_on_graphs_with_cycles(self):
+        import random
+        rng = random.Random(7)
+        w = 7                                   # a 7x7 grid with some diagonals: plenty of cycles
+        def nid(x, y):
+            return 100 + y * w + x
+        nodes = [node(1, 'ClassStart', [nid(0, 0)])]
+        for y in range(w):
+            for x in range(w):
+                links = [nid(x + dx, y + dy) for dx, dy in ((1, 0), (0, 1), (1, 1)) if x + dx < w and y + dy < w]
+                if (x, y) == (0, 0):
+                    links.append(1)
+                nodes.append(node(nid(x, y), linked=links))
+        t = T.Tree(nodes, 1)
+        for _ in range(300):
+            alloc = {1: 0}
+            for _ in range(rng.randrange(3, 40)):
+                edge = [(u, v) for u in alloc for v in t.adj[u] if v not in alloc]
+                if not edge:
+                    break
+                u, v = rng.choice(edge)
+                alloc[v] = rng.choice((0, 0, 1, 2)) if alloc[u] == 0 else alloc[u]
+            self.assertEqual(t.unreachable(alloc), [])
+            self.assertEqual(sorted(t.removable(alloc)), sorted(t.removable_slow(alloc)), alloc)
+
     def test_diff_and_edits(self):
         base, battr = {1: 0, 2: 0, 3: 0, 7: 0}, {7: 'Strength'}
         alloc, attrs = {1: 0, 2: 2, 3: 0, 4: 0, 7: 0}, {7: 'Intelligence'}

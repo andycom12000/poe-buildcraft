@@ -82,7 +82,9 @@ def rel(a, b):
     return abs(a - b) / max(abs(b), 1e-9)
 
 
-def reload_check(path, names, n, seed, workers=6):
+def reload_check(path, names, n, seed, workers=6, calcs=('plain',)):
+    """Fast evaluation against PoB's full recalculation of the saved tree, for each worker calc level (eval's calc).
+    Each level evaluates the same candidates in the same order on one worker, from a reset."""
     cfg = E.load_config()
     xml = buildxml.load(path)
     spec = buildxml.active(xml, 'Tree', 'activeSpec') or 1
@@ -97,10 +99,15 @@ def reload_check(path, names, n, seed, workers=6):
             k = 1 + j % 5
             a, at = random_candidate(tr, st['alloc'], st['attrs'], k, rng)
             cands.append((a, at, k))
-        fast = []
-        for a, at, _ in cands:
-            add, remove = T.diff(st['alloc'], st['attrs'], a, at)
-            fast.append(w.call('eval', add=add, remove=remove, groups=groups, ehp=True))
+        fast_by = {}
+        for lv in calcs:
+            w.call('eval', groups=groups, ehp=True, calc=lv, reset=True)
+            out = []
+            for a, at, _ in cands:
+                add, remove = T.diff(st['alloc'], st['attrs'], a, at)
+                out.append(w.call('eval', add=add, remove=remove, groups=groups, ehp=True, calc=lv))
+            fast_by[lv] = out
+        fast = fast_by[calcs[0]]
     paths = []
     for j, (a, at, _) in enumerate(cands):
         p = os.path.join(cfg['work'], 'fid_%03d.xml' % j)
@@ -122,8 +129,16 @@ def reload_check(path, names, n, seed, workers=6):
                 if gi > 0 and fld != 'CombinedDPS':
                     continue
                 row['err']['%s@%d' % (fld, g)] = rel(fv or 0, rv or 0)
+        row['err_by'] = {}
+        for lv in calcs:
+            lf = fast_by[lv][j]
+            row['err_by'][lv] = max(rel(lf['groups'][gi].get(fld) or 0, r['groups'][gi].get(fld) or 0)
+                                    for gi in range(len(groups)) for fld in FIELDS
+                                    if (gi == 0 or fld == 'CombinedDPS')
+                                    and (lf['groups'][gi].get(fld) is not None or r['groups'][gi].get(fld) is not None))
         rows.append(row)
-    return {'groups': groups, 'rows': rows}
+    ms = {lv: sum(x['ms'] for x in fast_by[lv]) / len(fast_by[lv]) for lv in calcs}
+    return {'groups': groups, 'rows': rows, 'ms': ms}
 
 
 def accel_check(path, names, per_kind, seed):
@@ -181,11 +196,12 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--out')
     ap.add_argument('--skip', default='', help='reload,accel')
+    ap.add_argument('--calc', default='plain', help='worker calc levels for the reload check, e.g. plain,cached,req')
     a = ap.parse_args()
     names = [x.strip() for x in a.dps.split(',')]
     res = {}
     if 'reload' not in a.skip:
-        res['reload'] = reload_check(a.build, names, a.n, a.seed)
+        res['reload'] = reload_check(a.build, names, a.n, a.seed, calcs=tuple(a.calc.split(',')))
         rows = res['reload']['rows']
         keys = sorted({k for r in rows for k in r['err']})
         print('reload check: %d trees (case 0 = the build itself); trees PoB loaded differently: %d' % (
@@ -197,6 +213,10 @@ def main():
         for k in keys:
             errs = [r['err'].get(k, 0) for r in rows]
             print('  %-24s max %.4f%%  mean %.4f%%' % (k, max(errs) * 100, sum(errs) / len(errs) * 100))
+        for lv, ms in res['reload']['ms'].items():
+            errs = [r['err_by'][lv] for r in rows]
+            print('  calc %-8s max error over all fields %.6f%%, trees with any error %d, %.2f ms per eval' % (
+                lv, max(errs) * 100, sum(1 for x in errs if x > 1e-12), ms))
     if 'accel' not in a.skip:
         res['accel'] = accel_check(a.build, names, a.per_kind, a.seed)
         agg = {}

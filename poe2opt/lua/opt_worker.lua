@@ -66,11 +66,43 @@ local OUT_FIELDS = {
 	"Armour", "Evasion", "Speed", "HitChance", "CritChance", "Duration",
 }
 
--- Plain calculation, the same steps as the calculator from calcs.getMiscCalculator takes without fastCalcOptions
--- and without Full DPS, but keeping the environment so the main skill can be read too.
-local function plainCalc(override, skipEHP)
+-- Calculation levels for eval (cmd.calc), each keeping the environment so the main skill can be read too:
+--   plain   the steps the calculator from calcs.getMiscCalculator takes without fastCalcOptions and Full DPS
+--   cached  plain, but starting from the player, enemy and minion DBs of the loaded build (base stats, config),
+--           as calcFullDPS and the accelerated calculator do
+--   reuse   cached, rebuilding the previous call's environment in place
+--   req     reuse, with the accelerate flags requirementsItems and requirementsGems from the second call on
+-- Only levels that poe2opt/fidelity.py measures exact may be used for search.
+local baseDBs                 -- { player, enemy, minion } DBs of the loaded build, made on first use
+local reuseEnv                -- the environment the reuse levels rebuild
+
+local function resetCalc()
+	baseDBs, reuseEnv = nil, nil
+end
+
+local function calcEnv(override, skipEHP, level)
 	local calcs = build.calcsTab.calcs
-	local env = calcs.initEnv(build, "CALCULATOR", override)
+	local spec
+	if level and level ~= "plain" then
+		if not baseDBs then
+			local _, p, e, m = calcs.initEnv(build, "CALCULATOR")
+			baseDBs = { p, e, m }
+		end
+		spec = { cachedPlayerDB = baseDBs[1], cachedEnemyDB = baseDBs[2], cachedMinionDB = baseDBs[3] }
+		if level == "reuse" or level == "req" then
+			spec.env = reuseEnv
+			if reuseEnv and level == "req" then
+				spec.accelerate = { requirementsItems = true, requirementsGems = true }
+			end
+		elseif level ~= "cached" then
+			error("unknown calc level " .. tostring(level), 0)
+		end
+	end
+	local env = calcs.initEnv(build, "CALCULATOR", override, spec)
+	if level == "reuse" or level == "req" then
+		reuseEnv = env
+		env.override = override
+	end
 	env.triggerSourceCache = { }
 	calcs.perform(env, skipEHP)
 	return env.player.output, env
@@ -145,6 +177,7 @@ local function evaluate(cmd)
 	if cmd.reset then
 		-- A new calculator: forgets the environment that accelerated calls reuse
 		calcFunc = build.calcsTab.calcs.getMiscCalculator(build)
+		resetCalc()
 	end
 	local addNodes, removeNodes, restore = { }, { }, { }
 	for _, id in ipairs(cmd.remove or { }) do
@@ -182,7 +215,7 @@ local function evaluate(cmd)
 			if opts then
 				res.groups[i] = pick(calcFunc(override, false, opts, skipEHP))
 			else
-				local out, env = plainCalc(override, skipEHP)
+				local out, env = calcEnv(override, skipEHP, cmd.calc ~= json.null and cmd.calc or nil)
 				res.groups[i] = pick(out)
 				skillInfo(env, res.groups[i])
 			end
@@ -253,12 +286,14 @@ local handlers = {
 		variants = { }
 		loadBuildFromXML(readFile(cmd.path), cmd.name or "poe2opt")
 		calcFunc = build.calcsTab.calcs.getMiscCalculator(build)
+		resetCalc()
 		return summary()
 	end,
 	reload = function(cmd)
 		variants = { }
 		loadBuildFromXML(readFile(cmd.path), cmd.name or "poe2opt")
 		calcFunc = build.calcsTab.calcs.getMiscCalculator(build)
+		resetCalc()
 		local res = fullCalc(cmd)
 		res.summary = summary()
 		return res

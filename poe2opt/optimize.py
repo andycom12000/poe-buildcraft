@@ -51,11 +51,12 @@ class Search:
         return (frozenset(alloc.items()), frozenset((i, a) for i, a in attrs.items() if i in alloc))
 
     def evaluate(self, states):
-        todo, keys = [], []
+        todo, keys, queued = [], [], set()
         for alloc, attrs in states:
             k = self.key(alloc, attrs)
             keys.append(k)
-            if k not in self.cache and k not in [t[0] for t in todo]:
+            if k not in self.cache and k not in queued:
+                queued.add(k)
                 add, remove = T.diff(self.base_alloc, self.base_attrs, alloc, attrs)
                 todo.append((k, ('eval', {'add': add, 'remove': remove, 'groups': self.groups, 'ehp': True})))
         if todo:
