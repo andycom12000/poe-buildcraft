@@ -17,18 +17,19 @@ the path of up to `repair_len` nodes, from any pool and refunded there, that imp
 costs mana can come with a node that gives it back.
 PoB evaluates the best estimates `verify` at a time (up to `chunks` batches) and the best allowed improvement is taken.
 
-When nothing improves even with fresh values: kicks. Each removes a random twig of a few points and regrows them by
-estimate; PoB evaluates a round of kicks together, and a better allowed tree is taken. The search stops after a kick
-round that finds nothing.
+When no estimated move survives PoB: the values the best estimates rely on, and every allocated node's removal, are
+measured again at the current tree, and one more try; then the tree is a local optimum. Restarts (iterated local
+search): `restarts` times, the best tree so far is shaken by a few random changes (one-for-one swaps, and pool
+changes of nodes the constraints do not depend on; feasible, within the edit budget) and searched from again; a better
+result becomes the best. The evaluation cache and the node values are kept
+across restarts, so a restart costs far less than the first search.
 """
 import random
 import time
 
 import lint as L
 import objective as O
-from search import Search
-
-POOL_KEYS = {0: 'shared', 1: 'ws1', 2: 'ws2', 3: 'ws3'}
+from search import POOL_KEYS, Search
 
 
 def vadd(a, b, sign=1):
@@ -37,20 +38,21 @@ def vadd(a, b, sign=1):
 
 class Search2(Search):
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
-                 pool_limits, log=print, start=None, verify=24, chunks=3, kicks=24, kick_size=(2, 5),
-                 refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0, seed=1):
+                 pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
+                 shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
+                 seed=1):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
-                         pool_limits, log, start)
-        self.verify, self.chunks, self.kicks, self.kick_size = verify, chunks, kicks, kick_size
+                         pool_limits, log, start, budget_from)
+        self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
+        self.refresh_top = refresh_top
         self.refund_top, self.penalty = refund_top, penalty
         self.repair_top, self.repairs, self.repair_len = repair_top, repairs, repair_len
         self.rng = random.Random(seed)
         self.modes = [m for m, k in POOL_KEYS.items() if self.pool_limits.get(k)]
         self.addv, self.remv = {}, {}       # key -> (objective change, con_vector change)
         self.node_eff = {}                  # node -> removal effect estimate for nodes added since the last refresh
-        self.stale = True
         self.zero_vec = {k: 0.0 for k in O.con_vector(self.base, kind)}
-        self.rounds = {'refresh': 0, 'grow': 0, 'kick': 0}
+        self.rounds = {'refresh': 0, 'grow': 0, 'restart': 0}
 
     # ---- node values --------------------------------------------------------------------------------------------
     def add_key(self, i, mode, attr=None):
@@ -108,8 +110,6 @@ class Search2(Search):
         for (kind, k), r in zip(keys, self.evaluate(states)):
             eff = (self.value(r) - cv, vadd(O.con_vector(r, self.kind), cvec, -1))
             (self.addv if kind == 'add' else self.remv)[k] = eff
-        if full:
-            self.stale = False
 
     def add_eff(self, i, mode, attr=None):
         return self.addv.get(self.add_key(i, mode, attr), (0.0, self.zero_vec))
@@ -344,53 +344,78 @@ class Search2(Search):
                 return best
         return None
 
-    # ---- kicks --------------------------------------------------------------------------------------------------
-    def regrow(self, alloc, attrs, mode, points):
-        a, at = dict(alloc), dict(attrs)
-        while points > 0:
-            best = None
-            for t, path in self.tr.paths_from(a, mode, min(self.path_len, points)).items():
-                pa = {v: self.best_attr(v, mode) for v in path if self.tr.nodes[v].get('attr')}
-                g = sum(self.add_eff(v, mode, pa.get(v))[0] for v in path) / len(path)
-                if best is None or g > best[0]:
-                    best = (g, path, pa)
-            if not best:
-                break
-            for v in best[1]:
-                a[v] = mode
-            at.update(best[2])
-            points -= len(best[1])
-        return a, at
+    # ---- restarts -----------------------------------------------------------------------------------------------
+    def con_free(self, i, alloc, attrs):
+        """Whether removing node i changes none of the numbers the constraints look at (so it may change pool: the
+        constraints are read with weapon set I active, and a defence or sustain node moved to a weapon set would only
+        count while that set is)."""
+        return all(abs(x) < 1e-6 for x in self.rem_eff(i, alloc, attrs)[1].values())
 
-    def kick_moves(self, alloc, attrs):
-        out = []
-        counts = self.tr.counts(alloc)
-        modes = [m for m in self.modes if counts[POOL_KEYS[m]] > 2]
-        for _ in range(self.kicks * 3):
-            if len(out) >= self.kicks or not modes:
-                break
-            m = self.rng.choice(modes)
-            size = self.rng.randint(*self.kick_size)
-            units = [u for u in self.twigs(alloc, m, set(), size) if len(u) >= 2] or self.twigs(alloc, m, set(), size)
-            if not units:
-                continue
-            u = self.rng.choice(units)
-            a = {i: x for i, x in alloc.items() if i not in u}
-            at = {i: x for i, x in attrs.items() if i in a}
-            spare = self.pool_limits[POOL_KEYS[m]] - self.tr.counts(a)[POOL_KEYS[m]]
-            a, at = self.regrow(a, at, m, spare)
-            if a == alloc or self.tr.unreachable(a):
-                continue
-            out.append((1.0, a, at, {'move': 'kick', 'mode': m, 'remove': u,
-                                     'add': sorted(i for i in a if i not in alloc)}))
-        return out
+    def shake(self, alloc, attrs, k, rng, tries=50):
+        """k random changes, each either a one-for-one swap inside a pool or a pool change: a node the constraints do
+        not depend on (con_free) moves to another pool, which gives up a random node, and its old pool takes a random
+        frontier node. Feasible and within the edit budget, or None."""
+        modes = [m for m in self.modes if self.pool_limits.get(POOL_KEYS[m])]
+        for _ in range(tries):
+            a, at = dict(alloc), dict(attrs)
+            for _ in range(k):
+                if len(modes) > 1 and rng.random() < 0.5:
+                    m = rng.choice(modes)
+                    cand = [i for i in self.movable(a, m)
+                            if alloc.get(i) == m and attrs.get(i) == at.get(i) and self.con_free(i, alloc, attrs)]
+                    if not cand:
+                        continue
+                    j = rng.choice(cand)
+                    b = rng.choice([x for x in modes if x != m])
+                    a[j] = b
+                    if self.tr.unreachable(a):
+                        a[j] = m
+                        continue
+                    out = [i for i in self.movable(a, b) if i != j]
+                    if not out:
+                        a[j] = m
+                        continue
+                    o = rng.choice(out)
+                    del a[o]
+                    at.pop(o, None)
+                    front = [i for i in self.tr.frontier(a, m) if i != o and not (m and self.tr.is_global(i))]
+                    if not front:
+                        break
+                    n = rng.choice(front)
+                    a[n] = m
+                else:
+                    r = self.random_swaps(a, at, 1, rng, tries=1)
+                    if not r:
+                        continue
+                    a, at = r
+                    continue
+                if self.tr.nodes[n].get('attr'):
+                    at[n] = self.travel_attr
+            else:
+                if self.edits(a, at) <= self.max_edits and not self.tr.unreachable(a) and self.feasible(a, at):
+                    return a, at
+        return None
 
     # ---- driver -------------------------------------------------------------------------------------------------
-    def run(self):
-        alloc, attrs = dict(self.start_alloc), dict(self.start_attrs)
-        cur = self.evaluate([(alloc, attrs)])[0]
-        self.refresh(alloc, attrs, cur, full=True)
-        steps = []
+    def refresh_for(self, alloc, attrs, cur, moves):
+        """Measure again, at this tree, the values the best estimated moves rely on (their new nodes) and every
+        allocated node's removal; the rest stay as they are."""
+        drop_add = set()
+        for est, a, at, info in sorted(moves, key=lambda x: -x[0])[:self.refresh_top]:
+            for v in info.get('add', ()):
+                drop_add.add(self.add_key(v, a[v], at.get(v)) if v in a else None)
+            if info.get('move') == 'attr':
+                drop_add.add(self.add_key(info['attr'], alloc[info['attr']], info['to']))
+        for k in drop_add:
+            self.addv.pop(k, None)
+        self.remv = {}
+        self.node_eff = {}
+        self.rounds['refresh'] += 1
+        self.refresh(alloc, attrs, cur, full=False)
+
+    def local(self, alloc, attrs, cur, steps, tag):
+        """Grow moves until none is left; when stuck, one refresh_for and another try."""
+        refreshed = False
         while True:
             t = time.time()
             self.rounds['grow'] += 1
@@ -398,28 +423,53 @@ class Search2(Search):
             moves = self.grow_moves(alloc, attrs, cur)
             self.clock('grow', tg)
             mv = self.choose(self.value(cur), moves)
-            if not mv and self.stale:
-                self.refresh(alloc, attrs, cur, full=True)
-                continue
             if not mv:
-                self.rounds['kick'] += 1
-                tk = time.time()
-                moves = self.kick_moves(alloc, attrs)
-                self.clock('kick', tk)
-                mv = self.choose(self.value(cur), moves)
-                if not mv:
-                    break
+                if refreshed:
+                    return alloc, attrs, cur
+                self.refresh_for(alloc, attrs, cur, moves)
+                refreshed = True
+                continue
+            refreshed = False
             v, new_alloc, new_attrs, info, res = mv
             for i in new_alloc:
                 if i not in alloc:
                     e = self.add_eff(i, new_alloc[i], new_attrs.get(i))
                     self.node_eff[i] = (-e[0], {k: -x for k, x in e[1].items()})
             alloc, attrs, cur = new_alloc, new_attrs, res
-            self.stale = True
             self.refresh(alloc, attrs, cur, full=False)
-            info.update(value=v, edits=self.edits(alloc, attrs), seconds=round(time.time() - t, 1))
+            info.update(value=v, edits=self.edits(alloc, attrs), seconds=round(time.time() - t, 1), start=tag)
+            steps.append(info)
+
+    def run(self):
+        t0 = time.time()
+        alloc, attrs = dict(self.start_alloc), dict(self.start_attrs)
+        cur = self.evaluate([(alloc, attrs)])[0]
+        self.refresh(alloc, attrs, cur, full=True)
+        trail = []
+        best = self.local(alloc, attrs, cur, trail, 0)
+        self.first_local = {'value': self.value(best[2]), 'evals': self.evals, 'seconds': round(time.time() - t0, 2)}
+        steps = []
+        for info in trail:
             steps.append(info)
             self.log('%s: %.0f (%+.2f%%) edits %d  %s  [%d evals]' % (
-                info['move'], v, (v / self.base_value - 1) * 100, info['edits'],
+                info['move'], info['value'], (info['value'] / self.base_value - 1) * 100, info['edits'],
                 {k: info[k] for k in ('mode', 'add', 'remove', 'attr', 'to') if k in info}, self.evals))
-        return alloc, attrs, steps
+        for r in range(1, self.restarts + 1):
+            self.rounds['restart'] += 1
+            k = self.rng.randint(*self.shake_size)
+            shaken = self.shake(best[0], best[1], k, self.rng)
+            if not shaken:
+                continue
+            a0, at0 = shaken
+            c0 = self.evaluate([(a0, at0)])[0]
+            self.refresh(a0, at0, c0, full=False)
+            trail = []
+            got = self.local(a0, at0, c0, trail, r)
+            if self.value(got[2]) > self.value(best[2]) * (1 + 1e-6):
+                best = got
+                info = {'move': 'restart', 'start': r, 'shake': k, 'value': self.value(got[2]),
+                        'edits': self.edits(got[0], got[1]), 'steps': trail}
+                steps.append(info)
+                self.log('restart %d (%d swaps): %.0f (%+.2f%%) edits %d  [%d evals]' % (
+                    r, k, info['value'], (info['value'] / self.base_value - 1) * 100, info['edits'], self.evals))
+        return best[0], best[1], steps

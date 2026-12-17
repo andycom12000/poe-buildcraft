@@ -11,7 +11,8 @@ Tasks (each start is the same for every algorithm; constraints and pins always c
   regrowN     start with N removable nodes taken out, their points spare; budget --edits.
 Each search gets its own cache, so evaluations and seconds are what that search alone would spend (the worker pool is
 started once and not counted). Writes <work>/<out>.json: every run with its trajectory [seconds, evaluations, value],
-and a summary per task and algorithm.
+and a summary per task and algorithm: gain over the build (median, mean, worst), how many runs reached the best
+value known for their start (within 0.1%), seconds and evaluations.
 """
 import argparse
 import json
@@ -34,39 +35,11 @@ ALGOS = {'v1': Search, 'v2': search2.Search2}
 POOLS = {0: 'shared', 1: 'ws1', 2: 'ws2', 3: 'ws3'}
 
 
-def feasible(ref, alloc, attrs):
-    if ref.tr.unreachable(alloc) or [f for f in L.structural(ref.tr, alloc, attrs) if f[0] == L.ERROR]:
-        return False
-    return not ref.limits.broken(ref.evaluate([(alloc, attrs)])[0])
-
-
-def movable(ref, alloc, mode):
-    return [i for i in ref.tr.removable(alloc) if alloc[i] == mode and i not in ref.pinned and not ref.tr.is_global(i)]
-
-
 def recover_start(ref, k, rng, tries=200):
-    modes = [m for m, p in POOLS.items() if ref.pool_limits.get(p)]
-    for _ in range(tries):
-        alloc, attrs = dict(ref.base_alloc), dict(ref.base_attrs)
-        for _ in range(k):
-            m = rng.choice(modes)
-            rem = movable(ref, alloc, m)
-            if not rem:
-                break
-            r = rng.choice(rem)
-            del alloc[r]
-            attrs.pop(r, None)
-            front = [i for i in ref.tr.frontier(alloc, m) if i != r and not (m and ref.tr.is_global(i))]
-            if not front:
-                break
-            n = rng.choice(front)
-            alloc[n] = m
-            if ref.tr.nodes[n].get('attr'):
-                attrs[n] = rng.choice(ref.tr.nodes[n].get('options') or ['Strength', 'Dexterity', 'Intelligence'])
-        else:
-            if ref.edits(alloc, attrs) == k and feasible(ref, alloc, attrs):
-                return alloc, attrs
-    raise RuntimeError('no feasible start %d swaps away' % k)
+    r = ref.random_swaps(ref.base_alloc, ref.base_attrs, k, rng, ok=lambda a, at: ref.edits(a, at) == k, tries=tries)
+    if not r:
+        raise RuntimeError('no feasible start %d swaps away' % k)
+    return r
 
 
 def regrow_start(ref, n, rng, tries=200):
@@ -74,14 +47,14 @@ def regrow_start(ref, n, rng, tries=200):
     for _ in range(tries):
         alloc, attrs = dict(ref.base_alloc), dict(ref.base_attrs)
         for _ in range(n):
-            rem = [i for m in modes for i in movable(ref, alloc, m)]
+            rem = [i for m in modes for i in ref.movable(alloc, m)]
             if not rem:
                 break
             r = rng.choice(rem)
             del alloc[r]
             attrs.pop(r, None)
         else:
-            if feasible(ref, alloc, attrs):
+            if ref.feasible(alloc, attrs):
                 return alloc, attrs
     raise RuntimeError('no feasible start with %d nodes out' % n)
 
@@ -108,7 +81,7 @@ def run_one(pool, tr, st, groups, args, pool_limits, algo, start, budget, seed):
     def log(_msg):
         marks.append([round(time.time() - t0, 2), holder['s'].evals])
 
-    kw = {'seed': seed} if algo == 'v2' else {}
+    kw = {'seed': seed, 'restarts': args.restarts} if algo == 'v2' else {}
     s = ALGOS[algo](pool, tr, st['alloc'], st['attrs'], groups, args.objective, 1.0, budget,
                     args.path_len or (4 if algo == 'v1' else 7), pool_limits, log=log, start=start, **kw)
     holder['s'] = s
@@ -120,7 +93,8 @@ def run_one(pool, tr, st, groups, args, pool_limits, algo, start, budget, seed):
         [round(sec, 2), s.evals, final]]
     return {'algo': algo, 'start_value': start_value, 'final': final, 'evals': s.evals, 'seconds': round(sec, 1),
             'steps': len(steps), 'edits': s.edits(alloc, attrs), 'trajectory': traj,
-            'rounds': getattr(s, 'rounds', None), 'timing': {k: round(v, 2) for k, v in s.timing.items()}}
+            'rounds': getattr(s, 'rounds', None), 'timing': {k: round(v, 2) for k, v in s.timing.items()},
+            'first_local': getattr(s, 'first_local', None)}
 
 
 def main():
@@ -134,6 +108,7 @@ def main():
     ap.add_argument('--seeds', default='1,2,3')
     ap.add_argument('--edits', type=int, default=10)
     ap.add_argument('--path-len', type=int, default=None)
+    ap.add_argument('--restarts', type=int, default=6, help='v2 restarts (iterated local search)')
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--best', type=float, default=None,
                     help='a value known to be reachable within every task\'s budget (a tree at most --edits edits '
@@ -160,7 +135,7 @@ def main():
                      log=lambda *_: None)
         print('build %s %.0f; pinned %d' % (a.objective, ref.base_value, len(ref.pinned)))
         for task in a.tasks.split(','):
-            for seed in ([1] if task == 'improve' else seeds):
+            for seed in seeds:
                 alloc, attrs, k = start_for(ref, task, seed)
                 for algo in algos:
                     r = run_one(pool, tr, st, groups, a, pool_limits, algo, (alloc, attrs), k + a.edits, seed)
@@ -179,20 +154,44 @@ def main():
             rs = [r for r in runs if r['task'] == task and r['algo'] == algo]
             if not rs:
                 continue
+            gains = [(r['final'] / r['build_value'] - 1) * 100 for r in rs]
+            gaps = [(1 - r['final'] / best[(r['task'], r['seed'])]) * 100 for r in rs]
             summary['%s/%s' % (task, algo)] = {
                 'runs': len(rs),
-                'gain_vs_build_pct': round(statistics.mean((r['final'] / r['build_value'] - 1) * 100 for r in rs), 3),
-                'gap_to_best_pct': round(statistics.mean((1 - r['final'] / best[(r['task'], r['seed'])]) * 100
-                                                         for r in rs), 3),
-                'seconds': round(statistics.mean(r['seconds'] for r in rs), 1),
-                'evals': round(statistics.mean(r['evals'] for r in rs)),
+                'gain_median_pct': round(statistics.median(gains), 3),
+                'gain_mean_pct': round(statistics.mean(gains), 3),
+                'gain_min_pct': round(min(gains), 3),
+                'reached_best': sum(1 for g in gaps if g <= 0.1) / len(rs),
+                'gap_median_pct': round(statistics.median(gaps), 3),
+                'seconds_mean': round(statistics.mean(r['seconds'] for r in rs), 1),
+                'pob_seconds_mean': round(statistics.mean(r['timing'].get('pob', 0) for r in rs), 1),
+                'evals_mean': round(statistics.mean(r['evals'] for r in rs)),
             }
-    print('\n%-18s %5s %10s %10s %8s %7s' % ('task/algo', 'runs', 'vs build', 'gap best', 'seconds', 'evals'))
+            fl = [r for r in rs if r.get('first_local')]
+            if fl:
+                lg = [(r['first_local']['value'] / r['build_value'] - 1) * 100 for r in fl]
+                lgap = [(1 - r['first_local']['value'] / best[(r['task'], r['seed'])]) * 100 for r in fl]
+                summary['%s/%s' % (task, algo)]['first_local'] = {
+                    'gain_median_pct': round(statistics.median(lg), 3), 'gain_mean_pct': round(statistics.mean(lg), 3),
+                    'gain_min_pct': round(min(lg), 3), 'reached_best': sum(1 for g in lgap if g <= 0.1) / len(fl),
+                    'gap_median_pct': round(statistics.median(lgap), 3),
+                    'seconds_mean': round(statistics.mean(r['first_local']['seconds'] for r in fl), 1),
+                    'evals_mean': round(statistics.mean(r['first_local']['evals'] for r in fl))}
+    print('\nbest per task: the best final of any run on that start, at least --best %s' % a.best)
+    print('%-16s %4s %9s %9s %9s %7s %9s %7s %6s %6s' % ('task/algo', 'runs', 'median', 'mean', 'worst', 'reached',
+                                                       'gap med', 'seconds', 'pob', 'evals'))
     for k, v in summary.items():
-        print('%-18s %5d %+9.2f%% %9.2f%% %8.1f %7d' % (k, v['runs'], v['gain_vs_build_pct'], v['gap_to_best_pct'],
-                                                        v['seconds'], v['evals']))
+        print('%-16s %4d %+8.2f%% %+8.2f%% %+8.2f%% %6.0f%% %8.2f%% %7.1f %6.1f %6d' % (
+            k, v['runs'], v['gain_median_pct'], v['gain_mean_pct'], v['gain_min_pct'], v['reached_best'] * 100,
+            v['gap_median_pct'], v['seconds_mean'], v['pob_seconds_mean'], v['evals_mean']))
+        f = v.get('first_local')
+        if f:
+            print('%-16s %4s %+8.2f%% %+8.2f%% %+8.2f%% %6.0f%% %8.2f%% %7.1f %6s %6d' % (
+                '  (no restarts)', '', f['gain_median_pct'], f['gain_mean_pct'], f['gain_min_pct'],
+                f['reached_best'] * 100, f['gap_median_pct'], f['seconds_mean'], '', f['evals_mean']))
     with open(os.path.join(cfg['work'], '%s.json' % a.out), 'w', encoding='utf-8') as f:
         json.dump({'build': os.path.basename(a.build), 'objective': a.objective, 'ws_extra': a.ws_extra,
+                   'restarts': a.restarts,
                    'edits': a.edits, 'best_known': a.best, 'summary': summary, 'runs': runs}, f, indent=1)
 
 

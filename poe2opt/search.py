@@ -7,19 +7,23 @@ import lint as L
 import objective as O
 import tree as T
 
+POOL_KEYS = {0: 'shared', 1: 'ws1', 2: 'ws2', 3: 'ws3'}
+
 
 class Search:
     """The first search (v1): best path-plus-refund move per step, then one-for-one swaps.
 
     base_alloc/base_attrs are the tree the workers loaded: evaluations are sent as differences from it, and the
-    constraints (objective.Limits) and the pinned nodes come from it. start is where the search begins and from
-    which the edit budget counts (default: the loaded tree)."""
+    constraints (objective.Limits) and the pinned nodes come from it. start is where the search begins (default: the
+    loaded tree); budget_from is the tree the edit budget counts from (default: start)."""
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
-                 pool_limits, log=print, start=None):
+                 pool_limits, log=print, start=None, budget_from=None):
         self.pool, self.tr, self.groups, self.kind = pool, tr, groups, kind
         self.base_alloc, self.base_attrs = dict(base_alloc), dict(base_attrs)
         self.start_alloc, self.start_attrs = (dict(start[0]), dict(start[1])) if start else (
             dict(base_alloc), dict(base_attrs))
+        self.budget_alloc, self.budget_attrs = (dict(budget_from[0]), dict(budget_from[1])) if budget_from else (
+            self.start_alloc, self.start_attrs)
         self.max_edits, self.path_len, self.pool_limits, self.log = max_edits, path_len, pool_limits, log
         self.cache = {}
         self.evals = 0
@@ -76,9 +80,46 @@ class Search:
         zero = {i for i, r in zip(leaves, self.evaluate(states)) if O.same(r, self.base)}
         return gaps | zero, zero
 
+    # ---- random trees -------------------------------------------------------------------------------------------
+    def feasible(self, alloc, attrs):
+        """Connected, no structural error, and every constraint met (one evaluation)."""
+        if self.tr.unreachable(alloc) or [f for f in L.structural(self.tr, alloc, attrs) if f[0] == L.ERROR]:
+            return False
+        return not self.limits.broken(self.evaluate([(alloc, attrs)])[0])
+
+    def movable(self, alloc, mode):
+        return [i for i in self.tr.removable(alloc)
+                if alloc[i] == mode and i not in self.pinned and not self.tr.is_global(i)]
+
+    def random_swaps(self, alloc, attrs, k, rng, ok=None, tries=200):
+        """k random one-for-one swaps inside random pools (a movable node out, a frontier node in), feasible and
+        passing ok(alloc, attrs); None if `tries` attempts find none."""
+        modes = [m for m, p in POOL_KEYS.items() if self.pool_limits.get(p)]
+        for _ in range(tries):
+            a, at = dict(alloc), dict(attrs)
+            for _ in range(k):
+                m = rng.choice(modes)
+                rem = self.movable(a, m)
+                if not rem:
+                    break
+                r = rng.choice(rem)
+                del a[r]
+                at.pop(r, None)
+                front = [i for i in self.tr.frontier(a, m) if i != r and not (m and self.tr.is_global(i))]
+                if not front:
+                    break
+                n = rng.choice(front)
+                a[n] = m
+                if self.tr.nodes[n].get('attr'):
+                    at[n] = rng.choice(self.tr.nodes[n].get('options') or ['Strength', 'Dexterity', 'Intelligence'])
+            else:
+                if (ok is None or ok(a, at)) and self.feasible(a, at):
+                    return a, at
+        return None
+
     # ---- moves --------------------------------------------------------------------------------------------------
     def edits(self, alloc, attrs):
-        return T.edits(self.start_alloc, self.start_attrs, alloc, attrs)
+        return T.edits(self.budget_alloc, self.budget_attrs, alloc, attrs)
 
     def pool_ok(self, alloc):
         c = self.tr.counts(alloc)
