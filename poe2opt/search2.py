@@ -56,6 +56,7 @@ class Search2(Search):
         self.node_eff = {}                  # node -> removal effect estimate for nodes added since the last refresh
         self.zero_vec = {k: 0.0 for k in O.con_vector(self.base, kind)}
         self.rounds = {'refresh': 0, 'grow': 0, 'restart': 0}
+        self._near = (None, None)           # near(): the last tree and its paths
 
     # ---- node values --------------------------------------------------------------------------------------------
     def add_key(self, i, mode, attr=None):
@@ -74,8 +75,12 @@ class Search2(Search):
         return self.tr.nodes[i].get('options') or ('Strength', 'Dexterity', 'Intelligence')
 
     def near(self, alloc):
-        """{mode: {target: path}} for every pool."""
-        return {m: self.tr.paths_from(alloc, m, self.path_len) for m in self.modes}
+        """{mode: {target: path}} for every pool. The last tree's answer is kept: refresh and grow_moves ask for the
+        same tree one after the other (callers do not change it)."""
+        k = frozenset(alloc.items())
+        if self._near[0] != k:
+            self._near = (k, {m: self.tr.paths_from(alloc, m, self.path_len) for m in self.modes})
+        return self._near[1]
 
     def refresh(self, alloc, attrs, cur, full):
         """Node values at this tree: all of them (full) or only keys not known yet."""
@@ -163,6 +168,8 @@ class Search2(Search):
         a = dict(alloc)
         R = set(rem) if rem is not None else set(tr.removable(a, keep=keep))
         removed = []
+        mark = self.penalty * abs(cur_value)
+        viol = self.limits.violation_sum
         while r > 0:
             units = self.twigs(a, mode, keep, r, R)
             if not units:
@@ -186,13 +193,15 @@ class Search2(Search):
             for lb, n, u, udv in cand:
                 if best is not None and lb > best[0]:
                     break
-                uvec = vec
-                for i in u:
-                    uvec = vadd(uvec, effs[i][1])
-                loss = (here - self.score(udv, uvec, cur_value)) / len(u)
+                # score(udv, vec + the unit's effects), the last effect added inside violation_sum
+                pre = vec
+                for i in u[:-1]:
+                    pre = vadd(pre, effs[i][1])
+                loss = (here - (udv - mark * viol(pre, effs[u[-1]][1]))) / len(u)
                 if best is None or (loss, n) < (best[0], best[1]):
-                    best = (loss, n, u, udv, uvec)
-            _, _, u, dv, vec = best
+                    best = (loss, n, u, udv, pre)
+            _, _, u, dv, pre = best
+            vec = vadd(pre, effs[u[-1]][1])
             for i in u:
                 del a[i]
                 removed.append(i)
@@ -227,28 +236,49 @@ class Search2(Search):
             dvec = vadd(dvec, e[1])
         return dv, dvec
 
-    def repair(self, a, at, keep, dv, vec, cur_value, allp, cheap, helps):
+    def repair(self, a, at, keep, dv, vec, cur_value, allp, cheap, helps, tried=None):
         """Add up to `repairs` short paths (any pool, refunded in that pool) that bring the estimate back within the
-        constraints. Returns (alloc, attrs, added, removed, objective change, con_vector)."""
+        constraints. Returns (alloc, attrs, added, removed, objective change, con_vector).
+        tried: a dict kept for one grow_moves round (allp and helps fixed): missed fields -> the paths to try."""
         added, removed = [], []
+        adj = self.tr.adj
+        mark = self.penalty * abs(cur_value)
+        viol = self.limits.violation_sum
         for _ in range(self.repairs):
             if self.limits.violation(vec) <= 0:
                 break
             counts = self.tr.counts(a)
             here = self.score(dv, vec, cur_value)
             best = None
-            idx = set()
-            for f in self.limits.missed(vec):
-                idx.update(helps.get(f, ()))
-            for j in sorted(idx):
+            missed = tuple(self.limits.missed(vec))
+            cand = tried.get(missed) if tried is not None else None
+            if cand is None:
+                idx = set()
+                for f in missed:
+                    idx.update(helps.get(f, ()))
+                cand = [j for j in sorted(idx) if len(allp[j][1]) <= self.repair_len]
+                if tried is not None:
+                    tried[missed] = cand
+            # A path is taken if its score beats `top` (here, then the best so far): the same choice as scoring every
+            # path in this order. The score is the objective change x marked down by mark x violation >= 0, so it is
+            # at most x (in floating point too): a path with x <= top is skipped without working out its violation.
+            top = here
+            spare = {}
+            for j in cand:
                 m2, q, qa, qdv, qvec = allp[j]
-                if len(q) > self.repair_len or any(v in a for v in q) or not any(
-                        u in a for u in self.tr.adj[q[0]]):
+                s = spare.get(m2)
+                if s is None:
+                    s = spare[m2] = self.pool_limits[POOL_KEYS[m2]] - counts[POOL_KEYS[m2]]
+                r2 = max(0, len(q) - s)
+                x = dv + qdv - r2 * cheap.get(m2, 0.0)
+                if x <= top and mark >= 0:
                     continue
-                r2 = max(0, len(q) - (self.pool_limits[POOL_KEYS[m2]] - counts[POOL_KEYS[m2]]))
-                sc = self.score(dv + qdv - r2 * cheap.get(m2, 0.0), vadd(vec, qvec), cur_value)
-                if sc > here and (best is None or sc > best[0]):
+                if any(v in a for v in q) or not any(u in a for u in adj[q[0]]):
+                    continue
+                sc = x - mark * viol(vec, qvec)
+                if sc > top:
                     best = (sc, m2, q, qa, qdv, qvec, r2)
+                    top = sc
             if not best:
                 break
             _, m2, q, qa, qdv, qvec, r2 = best
@@ -278,15 +308,33 @@ class Search2(Search):
         out = []
         near = self.near(alloc)
         allp = []           # every path in reach, for repairs: (mode, path, attrs, objective change, con change)
+        nodes = self.tr.nodes
         for m, paths in near.items():
+            # A path is the path to its second-to-last node plus its target (paths_from), and that one comes first:
+            # each path's attributes and effect (path_eff) are its prefix's plus the target's, the same sums in the
+            # same order.
+            got = {}
             for t, path in paths.items():
-                pa = {v: self.best_attr(v, m) for v in path if self.tr.nodes[v].get('attr')}
-                allp.append((m, path, pa) + self.path_eff(path, m, pa))
+                if len(path) > 1:
+                    ppa, dv, dvec = got[path[-2]]
+                    pa = dict(ppa)
+                else:
+                    pa, dv, dvec = {}, 0.0, self.zero_vec
+                if nodes[t].get('attr'):
+                    pa[t] = self.best_attr(t, m)
+                e = self.add_eff(t, m, pa.get(t))
+                dv, dvec = dv + e[0], vadd(dvec, e[1])
+                got[t] = (pa, dv, dvec)
+                allp.append((m, path, pa, dv, dvec))
+        tried = {}          # repair: missed constraints -> the paths to try
         helps = {}          # con_vector field -> the paths in allp that move it the good way (Req*: down)
-        for j, (_, _, _, _, qvec) in enumerate(allp):
-            for f, x in qvec.items():
-                if (x < 0 if f.startswith('Req') else x > 0):
-                    helps.setdefault(f, []).append(j)
+        for f in self.zero_vec:
+            if f.startswith('Req'):
+                h = [j for j, p in enumerate(allp) if p[4][f] < 0]
+            else:
+                h = [j for j, p in enumerate(allp) if p[4][f] > 0]
+            if h:
+                helps[f] = h
         # mend: on a tree that misses the constraints, paths that only help with them are moves too
         mending = set()
         for f in (self.limits.missed(cvec) if mend else ()):
@@ -348,7 +396,7 @@ class Search2(Search):
                 info = {'move': 'grow', 'mode': m, 'add': list(path), 'remove': removed}
                 if self.limits.violation(vec) > 0:
                     a, at, fix, fix_rem, dv, vec = self.repair(a, at, set(path), dv, vec, cur_value, allp, cheap,
-                                                               helps)
+                                                               helps, tried)
                     if fix:
                         info.update(add=list(path) + fix, remove=removed + fix_rem, repair=fix)
                 out.append((self.score(dv, vec, cur_value), a, at, info))

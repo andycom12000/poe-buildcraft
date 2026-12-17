@@ -111,6 +111,21 @@ class Limits:
             out += max(0.0, self.sustain[r] - vec['net' + r]) / self.sustain_scale[r]
         return out
 
+    def violation_sum(self, vec, d):
+        """violation(search2.vadd(vec, d)) without building the sum: the same operations in the same order, so the
+        same number to the last bit (the search's hot loop)."""
+        g = d.get
+        out = max(0.0, self.ehp - (vec['TotalEHP'] + g('TotalEHP', 0))) / max(self.ehp, 1)
+        for a, r in ATTRS:
+            out += max(0.0, max(0, (vec[r] + g(r, 0)) - (vec[a] + g(a, 0))) - self.short[a]) / 10
+        out += max(0.0, self.spirit - (vec['SpiritUnreserved'] + g('SpiritUnreserved', 0))) / 10
+        for r in RESISTS:
+            out += max(0.0, self.res[r] - (vec[r] + g(r, 0))) / 10
+        for r in RESOURCES:
+            k = 'net' + r
+            out += max(0.0, self.sustain[r] - (vec[k] + g(k, 0))) / self.sustain_scale[r]
+        return out
+
     def missed(self, vec):
         """The con_vector fields that would bring a missed constraint closer by going up (a Req* field: going down)."""
         out = []

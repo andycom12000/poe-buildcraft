@@ -31,6 +31,7 @@ class Tree:
         self.class_starts = {i for i, n in self.nodes.items() if n.get('type') == 'ClassStart'}
         self.asc_starts = {i for i, n in self.nodes.items() if n.get('type') == 'AscendClassStart'}
         self.blocked = set()    # nodes the optimizer may not allocate (set by the search: keystones the build lacks)
+        self.uncounted = {i for i, n in self.nodes.items() if n.get('type') in START_TYPES or n.get('free')}
 
     def is_global(self, i):
         n = self.nodes[i]
@@ -92,7 +93,52 @@ class Tree:
         return r
 
     def unreachable(self, alloc):
-        """Allocated nodes that cannot reach their start under the pathing rules."""
+        """Allocated nodes that cannot reach their start under the pathing rules: those outside reach() for their mode
+        (unreachable_slow), found with less work. A weapon set's search in reach() walks the shared part again; here
+        it starts from its own nodes next to the shared part (a shared node next to the shared part is in it), so it
+        only walks what the set adds."""
+        adj, main = self.adj, self.main_set
+        r0 = {i for i in self.class_starts if i in alloc}
+        q = list(r0)
+        while q:
+            for v in adj[q.pop()]:
+                if v not in r0 and alloc.get(v) == 0 and v in main:
+                    r0.add(v)
+                    q.append(v)
+        bad, sets, asc = [], {}, []
+        start_set, asc_set = self.start_set, self.asc_set
+        for i, m in alloc.items():
+            if i in start_set:
+                continue
+            if i in asc_set:
+                asc.append(i)
+            elif m == 0:
+                if i not in r0:
+                    bad.append(i)
+            else:
+                sets.setdefault(m, []).append(i)
+        for k, own in sets.items():
+            seen = {i for i in own if i in main and any(u in r0 for u in adj[i])}
+            q = list(seen)
+            while q:
+                for v in adj[q.pop()]:
+                    if v not in seen and v not in r0 and alloc.get(v) in (0, k) and v in main:
+                        seen.add(v)
+                        q.append(v)
+            bad += [i for i in own if i not in seen]
+        if asc:
+            ra = {i for i in self.asc_starts if i in alloc}
+            q = list(ra)
+            while q:
+                for v in adj[q.pop()]:
+                    if v not in ra and v in alloc and v in asc_set and v not in start_set:
+                        ra.add(v)
+                        q.append(v)
+            bad += [i for i in asc if i not in ra]
+        return sorted(bad)
+
+    def unreachable_slow(self, alloc):
+        """unreachable from reach(): the reference (dev/tests/test_poe2opt.py compares them)."""
         r = self.reach(alloc)
         bad = []
         for i, m in alloc.items():
@@ -109,18 +155,22 @@ class Tree:
     def counts(self, alloc):
         """{'used', 'asc', 'ws1', 'ws2', 'ws3', 'shared'} like PassiveSpec:CountAllocNodes (used includes weapon-set
         nodes; shared = used minus weapon-set nodes)."""
-        c = {'used': 0, 'asc': 0, 'ws1': 0, 'ws2': 0, 'ws3': 0}
+        free, asc_set, nodes = self.uncounted, self.asc_set, self.nodes
+        used = asc = 0
+        ws = [0, 0, 0, 0]
         for i, m in alloc.items():
-            if not self.is_counted(i):
+            if i in free or i not in nodes:
+                if i not in nodes:
+                    raise KeyError(i)
                 continue
-            if self.is_asc(i):
-                c['asc'] += 1
+            if i in asc_set:
+                asc += 1
             else:
-                c['used'] += 1
+                used += 1
             if m in (1, 2, 3):
-                c['ws%d' % m] += 1
-        c['shared'] = c['used'] - c['ws1'] - c['ws2'] - c['ws3']
-        return c
+                ws[int(m)] += 1
+        return {'used': used, 'asc': asc, 'ws1': ws[1], 'ws2': ws[2], 'ws3': ws[3],
+                'shared': used - ws[1] - ws[2] - ws[3]}
 
     # ---- moves --------------------------------------------------------------------------------------------------
     def addable(self, i):
@@ -206,6 +256,7 @@ class Tree:
     def _cuts(self, members, roots, required):
         """(nodes of members whose removal disconnects a required node from the roots, nodes reached) by an
         iterative Tarjan search."""
+        adj = self.adj
         disc, low, need = {}, {}, {}
         cuts = set()
         t = 0
@@ -215,31 +266,32 @@ class Tree:
             disc[r] = low[r] = t
             t += 1
             need[r] = 0
-            stack = [(r, iter([v for v in self.adj[r] if v in members]), None)]
+            stack = [(r, iter([v for v in adj[r] if v in members]), None)]
             while stack:
                 u, it, parent = stack[-1]
-                pushed = False
                 for v in it:
                     if v == parent:
                         continue
-                    if v in disc:
-                        low[u] = min(low[u], disc[v])
+                    d = disc.get(v)
+                    if d is not None:
+                        if d < low[u]:
+                            low[u] = d
                         continue
                     disc[v] = low[v] = t
                     t += 1
                     need[v] = 1 if v in required else 0
-                    stack.append((v, iter([w for w in self.adj[v] if w in members]), u))
-                    pushed = True
+                    stack.append((v, iter([w for w in adj[v] if w in members]), u))
                     break
-                if pushed:
-                    continue
-                stack.pop()
-                if stack:
-                    p = stack[-1][0]
-                    low[p] = min(low[p], low[u])
-                    need[p] += need[u]
-                    if low[u] >= disc[p] and need[u] and p in members:
-                        cuts.add(p)
+                else:
+                    stack.pop()
+                    if stack:
+                        p = stack[-1][0]
+                        lu = low[u]
+                        if lu < low[p]:
+                            low[p] = lu
+                        need[p] += need[u]
+                        if lu >= disc[p] and need[u] and p in members:
+                            cuts.add(p)
         return cuts, set(disc)
 
     def removable_slow(self, alloc, keep=()):
