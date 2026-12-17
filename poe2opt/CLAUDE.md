@@ -24,11 +24,10 @@
 - PoB 量出的單點價值只能拿來排候選：increased 會互相稀釋、more 會互相放大，條件和門檻也不線性。任何改動都要等 PoB 算過整棵樹才接受。
 - 改到 `lua/` 或 `engine.py` 時，再跑一次 README 裡需要引擎的測試。
 
-## 公開 repo
+## 本機的東西
 
-- 本機路徑只放 `local.json`（gitignore）。程式碼、文件、commit message 只寫相對路徑和通用名稱；使用者名稱、帳號、角色名一律不寫。
-- commit 前跑 `python dev/check_all.py`：它的 PRIVATE 檢查會掃整個 working tree。
-- 攻略資料、測資、研究筆記只存在作者電腦上，放在主 checkout 的 `.buildcraft/`（gitignore；從 worktree 是 `../../`）。改搜尋行為、目標或限制之前，先讀研究筆記首頁 `.buildcraft/research/poe2_tree_optimizer_整理.md` 和 `notes/搜尋陷阱.md`。
+- 公開 repo 的規則在 root 的 `CLAUDE.md`。這裡的本機路徑只放 `local.json`（gitignore）。
+- 攻略資料、測資、研究筆記只存在作者電腦上，放在主 checkout 的 `.buildcraft/`（從 worktree 是 `../../`）。改搜尋行為、目標或限制之前，先讀研究筆記首頁 `.buildcraft/research/poe2_tree_optimizer_整理.md` 和 `notes/搜尋陷阱.md`。
 
 ## 引擎 fork
 
