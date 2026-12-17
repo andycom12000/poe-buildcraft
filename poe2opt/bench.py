@@ -86,7 +86,8 @@ def run_one(pool, tr, st, groups, args, pool_limits, algo, start, budget, seed):
     kw = {'seed': seed, 'restarts': args.restarts} if algo.startswith('v2') else {}
     kw['keystones'] = args.keystones
     s = ALGOS[algo](pool, tr, st['alloc'], st['attrs'], groups, args.objective, 1.0, budget,
-                    args.path_len or (4 if algo == 'v1' else 7), pool_limits, log=log, start=start, **kw)
+                    args.path_len or (4 if algo == 'v1' else 7), pool_limits, log=log, start=start, budget_from=start,
+                    **kw)
     holder['s'] = s
     start_value = s.value(s.evaluate([start])[0])
     alloc, attrs, steps = s.run()

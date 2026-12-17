@@ -1,8 +1,12 @@
 """Check the plugin's documents: what a rewrite tends to break by accident, and the rules a published plugin keeps.
 
 usage: python dev/check_docs.py [--base REF]
+       python dev/check_docs.py --message FILE      (a commit message or PR description; - reads stdin)
+       python dev/check_docs.py --commits RANGE     (the messages of the commits in a git range, merges left out)
 
 --base is the git ref to compare with (default HEAD). Files: README.md and every .md under plugins/buildcraft/.
+--message and --commits check only the private words (PRIVATE below), in text that the working tree scan never sees;
+lines starting with # (git's comments) are skipped.
 
 Reports
   MARKED LINE   a line carrying 〔老手 or 〔使用者 that changed or disappeared (a deleted file's too), old and new side by
@@ -14,7 +18,10 @@ Reports
   TERM          "命中 DPS" anywhere: the columns are 擊中 DPS (hits only) and 合計 DPS (hits, bleeding and impale).
   CATALOG       an id of 07_提升手段.md's catalog that appears twice.
   PRIVATE       a personal path or secret anywhere in the working tree (PRIVATE_WORDS), or a word that belongs to the
-                author's own character in plugins/buildcraft/ (CHARACTER_WORDS). The repo is public.
+                author's own character in plugins/buildcraft/ (CHARACTER_WORDS). The repo is public. On the author's
+                machine also the words that cannot be published even as a check: "private_words" in .buildcraft/
+                local.json of the main checkout (git-ignored; found from any worktree). Write them path-shaped or
+                whole (a user name alone also matches the public GitHub handle).
   SKILL         a SKILL.md over 500 lines, or whose description plus when_to_use is over 1536 characters (Claude Code
                 cuts the rest off).
 Exit code 1 when anything was reported, 0 otherwise.
@@ -22,6 +29,7 @@ Exit code 1 when anything was reported, 0 otherwise.
 import argparse
 import difflib
 import glob
+import json
 import os
 import re
 import subprocess
@@ -38,8 +46,8 @@ PLUGIN = 'plugins/buildcraft'
 CATALOG = PLUGIN + '/skills/buildcraft/07_提升手段.md'
 OLD_TERMS = ('命中 DPS', '命中DPS')
 # written in pieces so that this file does not match its own search
-PRIVATE_WORDS = ('C:' + '\\Users', 'C:' + '/Users', 'App' + 'Data', 'Down' + 'loads', 'POE' + 'SESSID', 'gh' + 'o_',
-                 '@' + 'gmail.com')
+PRIVATE_WORDS = ('C:' + '\\Users', 'C:' + '/Users', '/c/' + 'Users/', 'App' + 'Data', 'Down' + 'loads',
+                 'POE' + 'SESSID', 'gh' + 'o_', '@' + 'gmail.com')
 CHARACTER_WORDS = ('碎地' + '暴徒', 'Me' + '.xml', 'Earthshatter_' + 'guideline_plan', '_ref_' + 'ninja')
 TEXT_EXT = ('.md', '.py', '.mjs', '.js', '.lua', '.json', '.xml', '.txt', '.toml', '.yml', '.yaml')
 SKILL_MAX_LINES, SKILL_MAX_DESC = 500, 1536
@@ -207,14 +215,52 @@ def tracked_and_new(root):
     return sorted(set(p.stdout.decode('utf-8').splitlines()))
 
 
+def local_words(root):
+    """"private_words" of .buildcraft/local.json in the main checkout (the parent of git's common directory, so every
+    worktree finds the same file); () when there is none."""
+    p = git(['rev-parse', '--git-common-dir'], root)
+    if p.returncode:
+        return ()
+    common = os.path.join(root, p.stdout.decode('utf-8').strip())
+    path = os.path.join(os.path.dirname(os.path.abspath(common)), '.buildcraft', 'local.json')
+    if not os.path.isfile(path):
+        return ()
+    with open(path, encoding='utf-8') as f:
+        return tuple(w for w in json.load(f).get('private_words', ()) if w)
+
+
+def text_hits(text, words):
+    """[(line number, word)] in a message; git's comment lines (#) skipped."""
+    return [(n, w) for n, l in enumerate(text.split('\n'), 1) if not l.startswith('#') for w in words if w in l]
+
+
+def message_words(root):
+    return PRIVATE_WORDS + CHARACTER_WORDS + local_words(root)
+
+
+def commit_hits(rng, root):
+    """[(commit, line number, word)] in the messages of the commits in rng, merges left out."""
+    p = git(['log', '--no-merges', '--format=%H%x00%B%x01', rng], root)
+    if p.returncode:
+        raise SystemExit('git log %s: %s' % (rng, p.stderr.decode('utf-8', 'replace').strip()))
+    words, out = message_words(root), []
+    for entry in p.stdout.decode('utf-8', 'replace').split('\x01'):
+        if '\x00' in entry:
+            sha, body = entry.strip('\n').split('\x00', 1)
+            out += [(sha[:9], n, w) for n, w in text_hits(body, words)]
+    return out
+
+
 def private_hits(root):
-    """[(path, line number, word)] for PRIVATE_WORDS anywhere and CHARACTER_WORDS under plugins/buildcraft/."""
+    """[(path, line number, word)] for PRIVATE_WORDS and the local words anywhere, CHARACTER_WORDS under
+    plugins/buildcraft/."""
     out = []
+    extra = local_words(root)
     for rel in tracked_and_new(root):
         path = os.path.join(root, rel)
         if not rel.endswith(TEXT_EXT) or not os.path.isfile(path):
             continue
-        words = PRIVATE_WORDS + (CHARACTER_WORDS if rel.startswith(PLUGIN + '/') else ())
+        words = PRIVATE_WORDS + extra + (CHARACTER_WORDS if rel.startswith(PLUGIN + '/') else ())
         for n, l in enumerate(open(path, encoding='utf-8', errors='replace').read().split('\n'), 1):
             for w in words:
                 if w in l:
@@ -258,7 +304,19 @@ def skill_problems(root):
 def main(argv=None, root=ROOT):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--base', default='HEAD', help='the git ref to compare with (default HEAD)')
+    ap.add_argument('--message', help='check a commit message or PR description file (- for stdin) and nothing else')
+    ap.add_argument('--commits', help='check the messages of the commits in this git range and nothing else')
     a = ap.parse_args(argv)
+    if a.message or a.commits:
+        if a.message:
+            text = sys.stdin.read() if a.message == '-' else open(a.message, encoding='utf-8').read()
+            hits = [('message', n, w) for n, w in text_hits(text, message_words(root))]
+        else:
+            hits = commit_hits(a.commits, root)
+        for where, n, w in hits:
+            print('PRIVATE %s:%d: %s' % (where, n, w))
+        print('check_docs: %d finding(s)' % len(hits))
+        return 1 if hits else 0
     new_names, old_names = set(doc_files(root)), set(base_files(a.base, root))
     found = 0
     for f in sorted(old_names - new_names):

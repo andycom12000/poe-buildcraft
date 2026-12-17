@@ -15,9 +15,13 @@ class Search:
 
     base_alloc/base_attrs are the tree the workers loaded: evaluations are sent as differences from it, and the
     constraints (objective.Limits) and the pinned nodes come from it. start is where the search begins (default: the
-    loaded tree); budget_from is the tree the edit budget counts from (default: start)."""
+    loaded tree); budget_from is the tree the edit budget counts from: the loaded tree when there is no start, and
+    required with a start (pass start itself when the budget counts from there; the usual case is the build's tree)."""
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                  pool_limits, log=print, start=None, budget_from=None, keystones=False, cache=None):
+        if start is not None and budget_from is None:
+            raise ValueError('a search with a start needs budget_from: the build\'s tree, so the edits count from the '
+                             'build, or start itself')
         self.pool, self.tr, self.groups, self.kind = pool, tr, groups, kind
         self.base_alloc, self.base_attrs = dict(base_alloc), dict(base_attrs)
         self.start_alloc, self.start_attrs = (dict(start[0]), dict(start[1])) if start else (

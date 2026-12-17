@@ -7,6 +7,7 @@ this machine):
   POE2OPT_WORK     folder for logs and generated build files (default: work/ next to this file)
   POE2OPT_FIXTURES folder of the test builds the engine tests use (poe2opt/tests)
   POE2OPT_ECO      1: leave Windows' power throttling on (see full_speed)
+  POE2OPT_MAX_WORKERS  more live workers than MAX_WORKERS, for an experiment only (see Worker)
 
 A worker runs lua/opt_worker.lua with the engine's src as working directory, like PoB's own headless wrapper.
 """
@@ -20,6 +21,37 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKER_LUA = os.path.join(HERE, 'lua', 'opt_worker.lua')
+MAX_WORKERS = 8     # the finished optimizer runs at most this many PoB processes: the desktop stays usable meanwhile
+
+
+class WorkerLimit(RuntimeError):
+    pass
+
+
+_live = 0
+_live_lock = threading.Lock()
+
+
+def max_workers():
+    """MAX_WORKERS, or POE2OPT_MAX_WORKERS when an experiment sets it."""
+    v = os.environ.get('POE2OPT_MAX_WORKERS')
+    return int(v) if v else MAX_WORKERS
+
+
+def _reserve():
+    global _live
+    with _live_lock:
+        if _live >= max_workers():
+            raise WorkerLimit('%d workers are running already, the most this process may run (MAX_WORKERS; set '
+                              'POE2OPT_MAX_WORKERS for an experiment)' % _live)
+        _live += 1
+
+
+def _release():
+    global _live
+    with _live_lock:
+        _live -= 1
+
 
 def full_speed(pid=None):
     """Opt a process (default: this one) out of Windows 11's power throttling (EcoQoS). Windows throttles processes it
@@ -74,9 +106,22 @@ class EngineError(RuntimeError):
 
 
 class Worker:
-    """One luajit process. call() sends a command and returns its answer (a dict); errors raise EngineError."""
+    """One luajit process. call() sends a command and returns its answer (a dict); errors raise EngineError.
+    Workers alive at once in this process (pools, lint, checks) are counted: past max_workers() raises WorkerLimit."""
 
     def __init__(self, cfg=None, overlay=None, log_name=None):
+        _reserve()
+        self.counted = True
+        try:
+            self._start(cfg, overlay, log_name)
+        except BaseException:
+            self.counted = False
+            _release()
+            if getattr(self, 'proc', None) and self.proc.poll() is None:
+                self.proc.kill()
+            raise
+
+    def _start(self, cfg, overlay, log_name):
         cfg = cfg or load_config()
         os.makedirs(cfg['work'], exist_ok=True)
         env = dict(os.environ)
@@ -112,6 +157,9 @@ class Worker:
         return self.summary
 
     def close(self):
+        if self.counted:
+            self.counted = False
+            _release()
         if self.proc.poll() is None:
             try:
                 self.proc.stdin.write(b'{"cmd":"quit"}\n')
@@ -137,6 +185,9 @@ class Pool:
     """N workers holding the same build. map() evaluates commands in parallel and keeps their order."""
 
     def __init__(self, path, n, cfg=None, overlay=None):
+        if n > max_workers():
+            raise WorkerLimit('a pool of %d workers: at most %d (MAX_WORKERS; set POE2OPT_MAX_WORKERS for an '
+                              'experiment)' % (n, max_workers()))
         cfg = cfg or load_config()
         full_speed()            # the search in this process too
         with ThreadPoolExecutor(n) as ex:

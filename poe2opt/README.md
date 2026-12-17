@@ -15,18 +15,21 @@
   "engine": "<PoB2 checkout>/src",
   "luajit": "<luajit.exe>",
   "work": "<放產出和 log 的資料夾>",
-  "fixtures": "<測資資料夾>"
+  "fixtures": "<測資資料夾>",
+  "builds": "<要放給使用者看的 PoB2 Builds 資料夾（deliver.py 用）>"
 }
 ```
 
-每一項也可以改用環境變數設定：`POE2OPT_ENGINE`、`POE2OPT_LUAJIT`、`POE2OPT_WORK`、`POE2OPT_FIXTURES`。
+每一項也可以改用環境變數設定：`POE2OPT_ENGINE`、`POE2OPT_LUAJIT`、`POE2OPT_WORK`、`POE2OPT_FIXTURES`、`POE2OPT_BUILDS`。
+
+同一個程序裡同時活著的 PoB worker 最多 8 個（`engine.MAX_WORKERS`），超過會丟 `WorkerLimit`。實驗要用更多時，設 `POE2OPT_MAX_WORKERS`。
 
 ## 檔案
 
 | 檔案 | 做什麼 |
 |---|---|
 | `lua/opt_worker.lua` | 常駐的 luajit process：載入 build 一次，接著用 JSON 一行一行接收候選天賦樹，回傳數字 |
-| `engine.py` | 啟動 worker，以及多個 worker 平行計算的 `Pool` |
+| `engine.py` | 啟動 worker，以及多個 worker 平行計算的 `Pool`；同時活著的 worker 數有上限 |
 | `tree.py` | 天賦樹的圖、PoB2 的連通規則（武器組點的路徑）、點數、候選樹和原樹的差異 |
 | `buildxml.py` | 讀寫 build 檔裡的天賦頁，檔案其他部分原樣保留 |
 | `lint.py` | 檢查一棵樹：連通、點數、keystone 不能放武器組、屬性點有沒有選屬性、PoB 解析不了的點；最後由 PoB 自己載入一次，兩邊結果必須一致 |
@@ -42,12 +45,15 @@
 | `mechanics.py` | 機制輪廓：從啟用的寶石（PoB 的技能類型）、裝備詞綴和設定，整理出 build 用到的機制，再比對每個 notable 和 keystone 的文字，和 PoB 量到的單點價值並列：機制相關且有增益、機制相關但量到 0（條件沒開、還沒用的機制、PoB 沒模擬）、有增益但屬於通用加成；並標出每個點的條件和看起來相關的設定 |
 | `bench.py` | 量搜尋的品質和速度：固定的任務（從 build 改進、打亂 K 點後找回、拿掉 N 點後重長），每次搜尋達到的分數對實際秒數 |
 | `fidelity.py` | 量快速計算和 PoB 完整重算的差距，以及每個加速旗標的誤差 |
+| `identical.py` | 比對兩次 `bench.py`／`keystones.py`／`topdown.py` 的結果 JSON：時間以外全部相同才 exit 0。效能改動前後各跑一次同樣的指令再比 |
+| `compare.py` | 判定兩種做法誰比較好：評估次數差超過 10% 或少於 3 個 seed 就說「不能下結論」，seed 範圍重疊就說「看不出差別」 |
+| `deliver.py` | 把檔案放進使用者的 PoB2 Builds：名字要 `bc_` 開頭、已有同名檔就另存 `_v2`、`_v3`、內容只能 ASCII；每次都記在 `<work>/delivered.tsv` |
 
 ## 測試
 
 ```
-python dev/check_all.py                                   # 不需要 PoB 的部分（dev/tests/test_poe2opt.py）
-python -m unittest discover -s poe2opt/tests              # 需要引擎和測資；沒設定就跳過
+python dev/check_all.py                                   # 不需要 PoB 的部分；改到 lua/ 或 engine.py 時也跑引擎測試
+python -m unittest discover -s poe2opt/tests              # 全部，包含需要引擎和測資的（沒設定就跳過）
 ```
 
 ## 規則
