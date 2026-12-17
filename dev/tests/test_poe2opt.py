@@ -1,5 +1,5 @@
 """poe2opt pieces that need no PoB: tree rules (tree.py), the lint's structural layer, build file rewriting, and the
-tools that check results (identical.py, compare.py) and deliver.py."""
+tools that check results (identical.py, compare.py), deliver.py, the statistics of linearity.py and suite.py's table."""
 import os
 import sys
 import tempfile
@@ -12,10 +12,12 @@ import buildxml  # noqa: E402
 import compare  # noqa: E402
 import deliver  # noqa: E402
 import identical  # noqa: E402
+import linearity  # noqa: E402
 import lint  # noqa: E402
 import objective as O  # noqa: E402
 import search  # noqa: E402
 import search2  # noqa: E402
+import suite  # noqa: E402
 import topdown  # noqa: E402
 import tree as T  # noqa: E402
 
@@ -540,6 +542,57 @@ class Deliver(unittest.TestCase):
         with self.assertRaises(deliver.DeliveryError):
             deliver.deliver(self.src, 'bc_x', self.builds, 'n')
         self.assertEqual(os.listdir(self.builds), [])
+
+
+class Linearity(unittest.TestCase):
+    def test_ranks_average_ties(self):
+        self.assertEqual(linearity.ranks([3, 1, 3, 2]), [3.5, 1.0, 3.5, 2.0])
+
+    def test_spearman(self):
+        self.assertAlmostEqual(linearity.spearman([1, 2, 3, 4], [10, 20, 30, 40]), 1.0)
+        self.assertAlmostEqual(linearity.spearman([1, 2, 3, 4], [4, 3, 2, 1]), -1.0)
+        self.assertIsNone(linearity.spearman([1, 1, 1], [1, 2, 3]))
+
+    def test_top_stats(self):
+        est = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+        t = linearity.top_stats(est, list(est), 100, frac=0.2)     # PoB's best two: percentiles 1 and 8/9
+        self.assertEqual((t['k'], t['hit'], t['overrate']), (2, 1.0, 0.0))
+        self.assertAlmostEqual(t['percentile'], (1 + 8 / 9) / 2)
+        t = linearity.top_stats(est, [-x for x in est], 100, frac=0.1)
+        self.assertEqual((t['percentile'], t['hit']), (0.0, 0.0))
+        self.assertAlmostEqual(t['overrate'], 0.2)
+
+    def test_verdict_takes_the_largest_passing_delta(self):
+        def line(d, rho, pct):
+            e = {'rho': rho, 'top': {'percentile': pct}, 'pass': rho >= 0.9 and pct >= 0.9}
+            return {'delta': d, 'abs': e, 'log': dict(e, **{'pass': False})}
+        s = [line(2, 0.99, 0.95), line(10, 0.92, 0.91), line(20, 0.95, 0.5)]
+        self.assertEqual(linearity.verdict(s), (10, 'abs'))
+        self.assertEqual(linearity.verdict([line(2, 0.5, 0.5)]), (None, None))
+
+
+class Suite(unittest.TestCase):
+    def run_(self, task, algo, final, evals, allowed=True):
+        return {'task': task, 'algo': algo, 'final': final, 'build_value': 100.0, 'evals': evals, 'seconds': 1.0,
+                'allowed': allowed}
+
+    def test_table_rows_and_timing(self):
+        doc = {'runs': [self.run_('p7/build', 'search2', 110, 1000), self.run_('p7/build', 'search2', 105, 1000,
+                                                                                 allowed=False)],
+               'timing': {'before': 2, 'after': 0, 'valid': False}, 'workers': 8}
+        text = suite.table(doc)
+        self.assertIn('| p7/build | search2 | 100 | +7.50% [+5.00, +10.00] | 110 | 1/2 | 1000 | 1.0 |', text)
+        self.assertIn('reference only', text)
+
+    def test_two_methods_get_a_verdict(self):
+        runs = [self.run_('p7/build', m, v, 1000) for m, vs in (('a', (110, 111, 112)), ('b', (100, 101, 102)))
+                for v in vs]
+        text = suite.table({'runs': runs, 'timing': {'valid': True}, 'workers': 8})
+        self.assertIn('p7/build, a vs b: a is better than b', text)
+
+    def test_shake_follows_the_budget(self):
+        self.assertEqual(suite.shake_for(10), (3, 6))
+        self.assertEqual(suite.shake_for(suite.UNLIMITED), (12, 24))
 
 
 if __name__ == '__main__':
