@@ -6,6 +6,7 @@ usage: python -m unittest discover -s poe2opt/tests
 Fixtures (single-loadout files made with poe2opt/fixtures.py from the guide's build code):
   g1217_p1.xml ... g1217_p8.xml   every page of the guide (12-17 version)
   g1217_p7_asc8.xml               page 7 with the ascendancy completed to 8 points
+  g1217_p7_asc8_cfg.xml           the same with "Shocked / Chilled an enemy Recently" turned on in Config
   current_set2.xml                (optional) a character with its utility skills ticked for weapon set II only
 """
 import os
@@ -26,7 +27,7 @@ except SystemExit:
     CFG = None
 FX = CFG and CFG.get('fixtures')
 READY = bool(FX and os.path.isfile(os.path.join(FX, 'g1217_p7.xml')))
-PAGES = ['g1217_p%d.xml' % p for p in range(1, 9)] + ['g1217_p7_asc8.xml', 'current_set2.xml']
+PAGES = ['g1217_p%d.xml' % p for p in range(1, 9)] + ['g1217_p7_asc8.xml', 'g1217_p7_asc8_cfg.xml', 'current_set2.xml']
 
 
 @unittest.skipUnless(READY, 'no engine or fixtures configured')
@@ -46,10 +47,10 @@ class EngineLint(unittest.TestCase):
     def tearDownClass(cls):
         cls.w.close()
 
-    def lint(self, alloc, attrs=None, name='case'):
+    def lint(self, alloc, attrs=None, name='case', limits=None):
         path = os.path.join(CFG['work'], 'lint_%s.xml' % name)
         buildxml.save(path, buildxml.write_spec(self.xml, 7, alloc, attrs or self.attrs))
-        found, _ = L.lint_file(self.w, self.tr, path, self.base_path)
+        found, _ = L.lint_file(self.w, self.tr, path, self.base_path, limits=limits)
         return {c for lv, c, _, _ in found if lv == L.ERROR}, {c for _, c, _, _ in found}
 
     def test_every_page_is_clean(self):
@@ -105,6 +106,11 @@ class EngineLint(unittest.TestCase):
         more[f] = 0
         errors, _ = self.lint(more, name='extra_point')
         self.assertIn('POINTS', errors)
+        # the same tree with one more shared point allowed
+        lim = L.limits_of(self.tr, self.alloc)
+        lim['shared'] += 1
+        errors, _ = self.lint(more, name='extra_point_allowed', limits=lim)
+        self.assertNotIn('POINTS', errors)
 
     def test_new_parse_gap(self):
         gaps = [i for i in self.tr.nodes if not self.tr.is_asc(i) and (self.tr.nodes[i].get('unknown')

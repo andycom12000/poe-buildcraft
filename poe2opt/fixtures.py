@@ -7,6 +7,8 @@ usage:
 page  picks one page (tree spec, item set, skill set, main socket group) and can add ascendancy nodes to the spec.
 sets  ticks the named skills (by first gem) for weapon set II only, in the active skill set.
 config turns boolean Config inputs on: python poe2opt/fixtures.py config BUILD.xml OUT.xml --on NAME[,NAME]
+compare adds the active tree of each result file to BUILD as a new tree page, for side-by-side viewing in PoB:
+      python poe2opt/fixtures.py compare BUILD.xml OUT.xml --add "TITLE=RESULT.xml" [--add ...]
 The source file is only read.
 """
 import argparse
@@ -59,7 +61,24 @@ def main():
     c.add_argument('src')
     c.add_argument('out')
     c.add_argument('--on', required=True)
+    k = sub.add_parser('compare')
+    k.add_argument('src')
+    k.add_argument('out')
+    k.add_argument('--add', action='append', required=True)
     a = ap.parse_args()
+    if a.what == 'compare':
+        xml = buildxml.load(a.src)
+        base = buildxml.active(xml, 'Tree', 'activeSpec') or 1
+        made = []
+        for item in a.add:
+            title, path = item.split('=', 1)
+            rx = buildxml.load(path)
+            st = buildxml.read_spec(rx, buildxml.active(rx, 'Tree', 'activeSpec') or 1)
+            xml, n = buildxml.add_spec(xml, base, st['alloc'], st['attrs'], title)
+            made.append(n)
+        buildxml.save(a.out, xml)
+        print(json.dumps({'written': a.out, 'base_spec': base, 'new_specs': made}))
+        return
     if a.what == 'config':
         buildxml.save(a.out, buildxml.set_config(buildxml.load(a.src), {n.strip(): True for n in a.on.split(',') if n.strip()}))
     elif a.what == 'page':

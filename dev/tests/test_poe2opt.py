@@ -160,6 +160,16 @@ class BuildXml(unittest.TestCase):
         self.assertEqual(buildxml.active(xml, 'Items', 'activeItemSet'), 3)
         self.assertEqual(buildxml.active(xml, 'Build', 'mainSocketGroup'), 1)
 
+    def test_add_spec(self):
+        before = buildxml.read_spec(SPEC_XML, 1)
+        alloc = dict(before['alloc'])
+        alloc.pop(sorted(alloc)[-1])
+        xml, n = buildxml.add_spec(SPEC_XML, 1, alloc, before['attrs'], 'copy')
+        self.assertEqual(n, len(buildxml.specs(SPEC_XML)) + 1)
+        self.assertEqual(buildxml.read_spec(xml, n)['alloc'], alloc)
+        self.assertEqual(buildxml.read_spec(xml, n)['title'], 'copy')
+        self.assertEqual(buildxml.read_spec(xml, 1), before)
+
     def test_config(self):
         xml = buildxml.set_config(SPEC_XML, {'conditionShockedEnemyRecently': True, 'conditionEnemyShocked': False})
         self.assertIn('<Input boolean="true" name="conditionShockedEnemyRecently"/>', xml)

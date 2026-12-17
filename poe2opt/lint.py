@@ -114,16 +114,17 @@ def limits_of(tr, alloc):
     return {k: c[k] for k in ('shared', 'ws1', 'ws2', 'ws3', 'asc')}
 
 
-def lint_file(worker, tr, path, base_path=None, asc_max=8):
+def lint_file(worker, tr, path, base_path=None, asc_max=8, limits=None):
+    """limits overrides the pool sizes taken from base_path (e.g. a pool given extra points)."""
     xml = buildxml.load(path)
     spec = buildxml.active(xml, 'Tree', 'activeSpec') or 1
     st = buildxml.read_spec(xml, spec)
-    base_alloc, limits = None, None
+    base_alloc = None
     if base_path:
         bxml = buildxml.load(base_path)
         bst = buildxml.read_spec(bxml, buildxml.active(bxml, 'Tree', 'activeSpec') or 1)
         base_alloc = bst['alloc']
-        limits = limits_of(tr, base_alloc)
+        limits = limits or limits_of(tr, base_alloc)
     found = structural(tr, st['alloc'], st['attrs'], limits, base_alloc, asc_max)
     eng, summary = engine(worker, path, tr, st['alloc'])
     return found + eng, summary

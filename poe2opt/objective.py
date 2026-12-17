@@ -12,7 +12,8 @@ Objectives
          T   = orbs / orb_rate + BOLTS / main_rate
          DPS = (main_DPS * (BOLTS / main_rate) + orbs * BOLTS * orb_hit) / T
        orb_hit = PoB's Orb of Storms CombinedDPS / its cast rate (damage of one bolt). The orb's own 4-second
-       bolts are left out. orbs and BOLTS are assumptions to confirm in game.
+       bolts are left out. BOLTS is an assumption to confirm in game; optimize.py counts orbs from the tree
+       (1 plus every allocated "Orb Skills have +N to Limit").
 
 Constraints (each against the starting build, so a guide that already misses a requirement is not rejected)
   EHP          TotalEHP >= ehp_floor (default: the build's)

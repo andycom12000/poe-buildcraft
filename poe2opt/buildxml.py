@@ -88,6 +88,16 @@ def write_spec(xml, index, alloc, attrs, title=None):
     return xml[:start] + new_head + body + xml[end:]
 
 
+def add_spec(xml, index, alloc, attrs, title):
+    """(xml with a copy of Spec number index added after the last Spec and holding this tree, the new Spec's number)."""
+    all_specs = specs(xml)
+    _, last_end, _ = all_specs[-1]
+    text = all_specs[index - 1][2]
+    xml = xml[:last_end] + '\n\t\t' + text + xml[last_end:]
+    n = len(all_specs) + 1
+    return write_spec(xml, n, alloc, attrs, title), n
+
+
 def select(xml, spec=None, item_set=None, skill_set=None, main_group=None):
     """xml with the active spec, item set, skill set and main socket group set (each None keeps the file's)."""
     for tag, attr, val in (('Tree', 'activeSpec', spec), ('Items', 'activeItemSet', item_set),
