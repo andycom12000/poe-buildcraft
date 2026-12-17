@@ -168,17 +168,31 @@ class Search2(Search):
             if not units:
                 return None
             here = self.score(dv, vec, cur_value)
-            best = None
-            for u in units:
-                udv, uvec = dv, vec
+            # score(dv', vec') <= dv', so (here - dv') / len is a lower bound of a unit's loss per point: units are
+            # tried in that order, and the search stops once the bound passes the best loss found. Same choice as
+            # trying them all (ties: the first unit in twigs order).
+            effs = {}
+            cand = []
+            for n, u in enumerate(units):
+                udv = dv
                 for i in u:
-                    e = self.rem_eff(i, a, attrs)
+                    e = effs.get(i)
+                    if e is None:
+                        e = effs[i] = self.rem_eff(i, a, attrs)
                     udv += e[0]
-                    uvec = vadd(uvec, e[1])
+                cand.append(((here - udv) / len(u), n, u, udv))
+            cand.sort(key=lambda c: (c[0], c[1]))
+            best = None
+            for lb, n, u, udv in cand:
+                if best is not None and lb > best[0]:
+                    break
+                uvec = vec
+                for i in u:
+                    uvec = vadd(uvec, effs[i][1])
                 loss = (here - self.score(udv, uvec, cur_value)) / len(u)
-                if best is None or loss < best[0]:
-                    best = (loss, u, udv, uvec)
-            _, u, dv, vec = best
+                if best is None or (loss, n) < (best[0], best[1]):
+                    best = (loss, n, u, udv, uvec)
+            _, _, u, dv, vec = best
             for i in u:
                 del a[i]
                 removed.append(i)
@@ -238,11 +252,12 @@ class Search2(Search):
             if not best:
                 break
             _, m2, q, qa, qdv, qvec, r2 = best
+            # a is connected, so the path is iff it hangs on a node of a it may connect through
+            if not self.attached(q, m2, a):
+                break
             a2 = dict(a)
             for v in q:
                 a2[v] = m2
-            if self.tr.unreachable(a2):
-                break
             at2 = dict(at)
             at2.update(qa)
             dv2, vec2, rem2 = dv + qdv, vadd(vec, qvec), []
@@ -250,9 +265,7 @@ class Search2(Search):
                 rf = self.refund(a2, at2, m2, r2, keep | set(q), dv2, vec2, cur_value)
                 if not rf:
                     break
-                a2, rem2, dv2, vec2 = rf
-            if self.tr.unreachable(a2):
-                break
+                a2, rem2, dv2, vec2 = rf      # refund checked the connection
             a, at, dv, vec = a2, {i: x for i, x in at2.items() if i in a2}, dv2, vec2
             keep = keep | set(q)
             added += q
