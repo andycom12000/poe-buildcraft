@@ -99,6 +99,29 @@ class TreeRules(unittest.TestCase):
             self.assertEqual(t.unreachable(alloc), [])
             self.assertEqual(sorted(t.removable(alloc)), sorted(t.removable_slow(alloc)), alloc)
 
+    def test_unreachable_matches_reach(self):
+        # random allocations, connected or not, every mode: the fast check against the one from reach()
+        import random
+        rng = random.Random(11)
+        w = 6
+        def nid(x, y):
+            return 100 + y * w + x
+        nodes = [node(1, 'ClassStart', [nid(0, 0)]), node(10, 'AscendClassStart', [11], asc='S'),
+                 node(11, linked=[10, 12], asc='S'), node(12, linked=[11], asc='S'), node(13, asc='S')]
+        for y in range(w):
+            for x in range(w):
+                links = [nid(x + dx, y + dy) for dx, dy in ((1, 0), (0, 1), (1, 1)) if x + dx < w and y + dy < w]
+                if (x, y) == (0, 0):
+                    links.append(1)
+                nodes.append(node(nid(x, y), linked=links))
+        t = T.Tree(nodes, 1, 10)
+        ids = [n['id'] for n in nodes]
+        for _ in range(500):
+            alloc = {i: rng.choice((0, 0, 1, 2, 3)) for i in rng.sample(ids, rng.randrange(1, len(ids)))}
+            if rng.random() < 0.7:
+                alloc[1] = 0
+            self.assertEqual(t.unreachable(alloc), t.unreachable_slow(alloc), alloc)
+
     def test_diff_and_edits(self):
         base, battr = {1: 0, 2: 0, 3: 0, 7: 0}, {7: 'Strength'}
         alloc, attrs = {1: 0, 2: 2, 3: 0, 4: 0, 7: 0}, {7: 'Intelligence'}
