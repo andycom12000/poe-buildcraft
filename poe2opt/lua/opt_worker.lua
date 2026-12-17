@@ -65,6 +65,9 @@ local OUT_FIELDS = {
 	"Spirit", "SpiritUnreserved",
 	"Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt", "FireResist", "ColdResist", "LightningResist", "ChaosResist",
 	"Armour", "Evasion", "Speed", "HitChance", "CritChance", "Duration",
+	-- read by no objective or constraint: reports show what a search gave up for free
+	"StunThreshold", "AilmentThreshold", "EffectiveMovementSpeedMod", "BlockChance", "SpellBlockChance", "EvadeChance",
+	"DeflectChance",
 }
 
 -- Calculation levels for eval (cmd.calc), each keeping the environment so the main skill can be read too:
