@@ -17,7 +17,7 @@ class Search:
     constraints (objective.Limits) and the pinned nodes come from it. start is where the search begins (default: the
     loaded tree); budget_from is the tree the edit budget counts from (default: start)."""
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
-                 pool_limits, log=print, start=None, budget_from=None):
+                 pool_limits, log=print, start=None, budget_from=None, keystones=False):
         self.pool, self.tr, self.groups, self.kind = pool, tr, groups, kind
         self.base_alloc, self.base_attrs = dict(base_alloc), dict(base_attrs)
         self.start_alloc, self.start_attrs = (dict(start[0]), dict(start[1])) if start else (
@@ -33,6 +33,14 @@ class Search:
         self.base_value = self.value(self.base)
         self.travel_attr = self._travel_attr()
         self.pinned, self.zero = self._pins()
+        # Keystones stay as the build has them unless `keystones`: what makes a keystone worth it or not is often
+        # outside what PoB measures (Chaos Inoculation's chaos immunity is not in TotalEHP; some downsides, like not
+        # being able to dodge roll, are not modelled at all).
+        ks = {i for i, n in tr.nodes.items() if n.get('type') == 'Keystone'}
+        self.keystones = keystones
+        if not keystones:
+            self.pinned |= ks & set(self.base_alloc)
+        tr.blocked = set() if keystones else ks - set(self.base_alloc)
 
     # ---- evaluation ---------------------------------------------------------------------------------------------
     def key(self, alloc, attrs):

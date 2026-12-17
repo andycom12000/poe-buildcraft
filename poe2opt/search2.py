@@ -21,7 +21,9 @@ When no estimated move survives PoB: the values the best estimates rely on, and 
 measured again at the current tree, and one more try; then the tree is a local optimum. Restarts (iterated local
 search): `restarts` times, the best tree so far is shaken by a few random changes (one-for-one swaps, and pool
 changes of nodes the constraints do not depend on; feasible, within the edit budget) and searched from again; a better
-result becomes the best. The evaluation cache and the node values are kept
+result becomes the best. The number of changes is random in `shake`, or with `vns` (variable neighbourhood search) it
+starts at the low end, grows by one after each restart that finds nothing better (up to 9) and goes back after one that
+does. The evaluation cache and the node values are kept
 across restarts, so a restart costs far less than the first search.
 """
 import random
@@ -40,11 +42,12 @@ class Search2(Search):
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
-                 seed=1):
+                 seed=1, keystones=False, vns=False):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
-                         pool_limits, log, start, budget_from)
+                         pool_limits, log, start, budget_from, keystones)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
         self.refresh_top = refresh_top
+        self.vns, self.vns_max = vns, 9
         self.refund_top, self.penalty = refund_top, penalty
         self.repair_top, self.repairs, self.repair_len = repair_top, repairs, repair_len
         self.rng = random.Random(seed)
@@ -480,9 +483,11 @@ class Search2(Search):
             self.log('%s: %.0f (%+.2f%%) edits %d  %s  [%d evals]' % (
                 info['move'], info['value'], (info['value'] / self.base_value - 1) * 100, info['edits'],
                 {k: info[k] for k in ('mode', 'add', 'remove', 'attr', 'to') if k in info}, self.evals))
+        k = self.shake_size[0]
         for r in range(1, self.restarts + 1):
             self.rounds['restart'] += 1
-            k = self.rng.randint(*self.shake_size)
+            if not self.vns:
+                k = self.rng.randint(*self.shake_size)
             shaken = self.shake(best[0], best[1], k, self.rng)
             if not shaken:
                 continue
@@ -498,4 +503,7 @@ class Search2(Search):
                 steps.append(info)
                 self.log('restart %d (%d swaps): %.0f (%+.2f%%) edits %d  [%d evals]' % (
                     r, k, info['value'], (info['value'] / self.base_value - 1) * 100, info['edits'], self.evals))
+                k = self.shake_size[0]
+            elif self.vns:
+                k = min(k + 1, self.vns_max)
         return best[0], best[1], steps

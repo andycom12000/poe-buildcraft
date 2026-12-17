@@ -2,7 +2,7 @@
 
 usage: python poe2opt/optimize.py BUILD.xml --dps "Spark,Orb of Storms" [--edits 10] [--objective sum|orb]
                                   [--ehp-factor 1.0] [--workers 8] [--path-len N] [--ws-extra 2:2] [--out NAME]
-                                  [--algo v2|v1] [--restarts 6]
+                                  [--algo v2|v1] [--restarts 6] [--keystones]
 
 Each pool keeps its size (shared points, weapon set I points, weapon set II points; --ws-extra 2:2 gives pool 2 two
 more points). Ascendancy nodes stay as they are. Nodes PoB cannot fully parse, and allocated leaves PoB gives no value
@@ -48,6 +48,8 @@ def main():
     ap.add_argument('--ws-extra', default='', help='POOL:N[,POOL:N] extra points, e.g. 2:2')
     ap.add_argument('--out', default='bc_opt')
     ap.add_argument('--restarts', type=int, default=6, help='v2: restarts from the best tree shaken (0: none)')
+    ap.add_argument('--keystones', action='store_true',
+                    help='let the search add and remove keystones (default: keep the build\'s keystones as they are)')
     ap.add_argument('--algo', default='v2', choices=('v1', 'v2'), help='search version (default v2, search2.py)')
     a = ap.parse_args()
     cfg = E.load_config()
@@ -70,6 +72,7 @@ def main():
         if a.path_len is None:
             a.path_len = 4 if a.algo == 'v1' else 7
         kw = {'restarts': a.restarts} if a.algo == 'v2' else {}
+        kw['keystones'] = a.keystones
         srch = cls(pool, tr, st['alloc'], st['attrs'], groups, a.objective, a.ehp_factor, a.edits, a.path_len,
                    pool_limits, **kw)
         print('base: %s %.0f, EHP %.0f; pinned %d (zero value %d); travel attribute %s; %d evals' % (

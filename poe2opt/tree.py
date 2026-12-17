@@ -30,6 +30,7 @@ class Tree:
         self.main_set = set(self.nodes) - self.asc_set - self.start_set
         self.class_starts = {i for i, n in self.nodes.items() if n.get('type') == 'ClassStart'}
         self.asc_starts = {i for i, n in self.nodes.items() if n.get('type') == 'AscendClassStart'}
+        self.blocked = set()    # nodes the optimizer may not allocate (set by the search: keystones the build lacks)
 
     def is_global(self, i):
         n = self.nodes[i]
@@ -129,7 +130,7 @@ class Tree:
             return False
         if n.get('type') not in ('Normal', 'Notable', 'Keystone'):
             return False
-        return not (n.get('unknown') or n.get('extra') or n.get('free') or n.get('unlock'))
+        return not (n.get('unknown') or n.get('extra') or n.get('free') or n.get('unlock') or i in self.blocked)
 
     def modes_for(self, i, modes):
         """Modes node i may take: keystones and sockets are shared only."""

@@ -313,5 +313,27 @@ class Searches(unittest.TestCase):
         self.assertEqual(s.edits(alloc, {}), 0)
 
 
+#   S1 - a2 - b3 (notable)
+#         \- K4 (keystone)
+KEYSTONE_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 4], mk='a'), node(3, 'Notable', [2], mk='b'),
+                  node(4, 'Keystone', [2], mk='k')]
+
+
+class Keystones(unittest.TestCase):
+    def run_search(self, base, values, **kw):
+        t = T.Tree(KEYSTONE_NODES, 1)
+        s = search2.Search2(FakePool(base, values), t, base, {}, [], 'sum', 1.0, 10, 4, {'shared': 2},
+                            log=lambda *_: None, **kw)
+        return sorted(s.run()[0])
+
+    def test_not_added_by_default(self):
+        self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}), [1, 2, 3])
+        self.assertEqual(self.run_search({1: 0, 2: 0, 3: 0}, {3: 1, 4: 5}, keystones=True), [1, 2, 4])
+
+    def test_not_removed_by_default(self):
+        self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}), [1, 2, 4])
+        self.assertEqual(self.run_search({1: 0, 2: 0, 4: 0}, {3: 5, 4: 1}, keystones=True), [1, 2, 3])
+
+
 if __name__ == '__main__':
     unittest.main()

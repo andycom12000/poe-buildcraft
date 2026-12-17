@@ -16,6 +16,7 @@ and a summary per task and algorithm: gain over the build (median, mean, worst),
 value known for their start (within 0.1%), seconds and evaluations.
 """
 import argparse
+import functools
 import json
 import os
 import random
@@ -32,7 +33,7 @@ import tree as T  # noqa: E402
 from fidelity import dps_groups  # noqa: E402
 from search import Search  # noqa: E402
 
-ALGOS = {'v1': Search, 'v2': search2.Search2}
+ALGOS = {'v1': Search, 'v2': search2.Search2, 'v2vns': functools.partial(search2.Search2, vns=True)}
 POOLS = {0: 'shared', 1: 'ws1', 2: 'ws2', 3: 'ws3'}
 
 
@@ -82,7 +83,8 @@ def run_one(pool, tr, st, groups, args, pool_limits, algo, start, budget, seed):
     def log(_msg):
         marks.append([round(time.time() - t0, 2), holder['s'].evals])
 
-    kw = {'seed': seed, 'restarts': args.restarts} if algo == 'v2' else {}
+    kw = {'seed': seed, 'restarts': args.restarts} if algo.startswith('v2') else {}
+    kw['keystones'] = args.keystones
     s = ALGOS[algo](pool, tr, st['alloc'], st['attrs'], groups, args.objective, 1.0, budget,
                     args.path_len or (4 if algo == 'v1' else 7), pool_limits, log=log, start=start, **kw)
     holder['s'] = s
@@ -162,6 +164,7 @@ def main():
     ap.add_argument('--edits', type=int, default=10)
     ap.add_argument('--path-len', type=int, default=None)
     ap.add_argument('--restarts', type=int, default=6, help='v2 restarts (iterated local search)')
+    ap.add_argument('--keystones', action='store_true', help='the searches may add and remove keystones')
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--best', type=float, default=None,
                     help='a value known to be reachable within every task\'s budget (a tree at most --edits edits '
@@ -190,7 +193,7 @@ def main():
         # after every run, so an interrupted bench keeps what it measured
         with open(os.path.join(cfg['work'], '%s.json' % a.out), 'w', encoding='utf-8') as f:
             json.dump({'build': os.path.basename(a.build), 'objective': a.objective, 'ws_extra': a.ws_extra,
-                       'restarts': a.restarts, 'edits': a.edits, 'best_known': a.best, 'summary': summary,
+                       'restarts': a.restarts, 'keystones': a.keystones, 'edits': a.edits, 'best_known': a.best, 'summary': summary,
                        'runs': runs}, f, indent=1)
 
     with E.Pool(a.build, a.workers, cfg) as pool:
@@ -203,7 +206,7 @@ def main():
             k, n = part.split(':')
             pool_limits['shared' if k == '0' else 'ws%s' % k] += int(n)
         ref = Search(pool, tr, st['alloc'], st['attrs'], groups, a.objective, 1.0, a.edits, 4, pool_limits,
-                     log=lambda *_: None)
+                     log=lambda *_: None, keystones=a.keystones)
         print('build %s %.0f; pinned %d' % (a.objective, ref.base_value, len(ref.pinned)))
         for task in a.tasks.split(','):
             for seed in seeds:
