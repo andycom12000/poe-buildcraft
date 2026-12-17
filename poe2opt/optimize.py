@@ -20,7 +20,6 @@ build file, reloaded by PoB, recalculated and linted.
 import argparse
 import json
 import os
-import re
 import sys
 import time
 
@@ -41,12 +40,6 @@ class Search:
         self.max_edits, self.path_len, self.pool_limits, self.log = max_edits, path_len, pool_limits, log
         self.cache = {}
         self.evals = 0
-        # Orb count for the orb objective: 1 plus each allocated "Orb Skills have +N to Limit"
-        self.orb_limit = {}
-        for i, n in tr.nodes.items():
-            m = re.search(r'Orb Skills have \+(\d+) to Limit', ' '.join(n.get('sd') or []))
-            if m:
-                self.orb_limit[i] = int(m.group(1))
         self.base = self.evaluate([(self.base_alloc, self.base_attrs)])[0]
         self.limits = O.Limits(self.base, ehp_factor)
         self.base_value = self.value(self.base)
@@ -67,13 +60,12 @@ class Search:
                 todo.append((k, ('eval', {'add': add, 'remove': remove, 'groups': self.groups, 'ehp': True})))
         if todo:
             for (k, _), r in zip(todo, self.pool.map([t[1] for t in todo])):
-                r['orbs'] = 1 + sum(n for i, n in self.orb_limit.items() if any(j == i for j, _ in k[0]))
                 self.cache[k] = r
             self.evals += len(todo)
         return [self.cache[k] for k in keys]
 
     def value(self, res):
-        return O.value(res, self.kind, orbs=res.get('orbs', 1))
+        return O.value(res, self.kind)
 
     def _travel_attr(self):
         b = self.base['groups'][0]
@@ -318,10 +310,10 @@ def main():
         'build': os.path.basename(a.build), 'objective': a.objective, 'edits_budget': a.edits,
         'ehp_factor': a.ehp_factor, 'pool_limits': pool_limits, 'evals': evals, 'seconds': round(seconds, 1),
         'base': {'value': srch.base_value, 'sum': O.value(srch.base, 'sum'),
-                 'orb': O.value(srch.base, 'orb', orbs=srch.base['orbs']), 'orbs': srch.base['orbs'],
+                 'orb': O.value(srch.base, 'orb'), 'orbs': O.orbs_of(srch.base),
                  'groups': srch.base['groups']},
         'final': {'value': srch.value(final), 'sum': O.value(final, 'sum'),
-                  'orb': O.value(final, 'orb', orbs=final['orbs']), 'orbs': final['orbs'],
+                  'orb': O.value(final, 'orb'), 'orbs': O.orbs_of(final),
                   'groups': final['groups']},
         'edits': T.edits(st['alloc'], st['attrs'], alloc, attrs),
         'add': [[i, m, at, describe(tr, i)] for i, m, at in add],
