@@ -1,7 +1,7 @@
 """The fixed measurement suite (roadmap M): every case x start x seed in one command, one table.
 
 usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch] [--seeds 1,2,3]
-                               [--methods search2] [--edits all] [--restarts 6] [--workers 8] [--out NAME]
+                               [--methods search2,c2] [--edits all] [--restarts 6] [--workers 8] [--out NAME]
        python poe2opt/suite.py --report RESULT.json
 
 The cases are in a JSON file, by default suite.json in the fixtures folder (local, like the fixtures themselves):
@@ -11,8 +11,13 @@ Starts: build (the build's tree) and scratch (its skeleton: start nodes, ascenda
 budget.py --scratch grows it). The edit budget counts from the build; constraints and pins come from the build.
 Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
 only difference between the runs of a cell.
-Methods: search2 (the default search, --restarts, shakes as budget.py sets them for the budget). Others plug into
-METHODS; with two or more, each cell gets compare.py's verdict (same compute, enough seeds, gap beyond the seeds).
+Methods (METHODS; with two or more, each cell gets compare.py's verdict: same compute, enough seeds, gap beyond the
+seeds):
+  search2   the tree search alone (--restarts, shakes as budget.py sets them for the budget)
+  c2        tree and support gems in turn (alternate.py, the same restarts); its runs record the gems changed, and its
+            best file has them too: then every output field must match on reload, and the constraints must hold there
+  seq       c2's control: the tree search once with more restarts (--seq-restarts, default 3 x --restarts, to match
+            c2's evaluations), then the gems once
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
@@ -30,6 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import compare  # noqa: E402
+import gems  # noqa: E402
 
 UNLIMITED = 10 ** 6
 
@@ -49,7 +55,35 @@ def run_search2(ctx, start, seed, a):
     return s, alloc, attrs
 
 
-METHODS = {'search2': run_search2}
+def run_c2(ctx, start, seed, a):
+    import alternate
+    s = alternate.Alternate(ctx, start, seed, a.restarts, shake_for(ctx['budget']), log=lambda *_: None)
+    alloc, attrs = s.run()
+    return s, alloc, attrs
+
+
+def run_seq(ctx, start, seed, a):
+    import alternate
+    s = alternate.Alternate(ctx, start, seed, a.seq_restarts or 3 * a.restarts, shake_for(ctx['budget']), rounds=1,
+                            log=lambda *_: None, tree_again=False)
+    alloc, attrs = s.run()
+    return s, alloc, attrs
+
+
+METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq}
+
+
+def gem_edits(info, changes):
+    """buildxml.set_gems's changes for gems.changes(...) of a gems command's info."""
+    meta = {c['key']: c for v in info['candidates'].values() for c in v}
+    gi = {g['index']: g for g in info['groups']}
+    out = []
+    for g, sl, key in changes:
+        m = meta[key]
+        out.append(([x['name'] for x in gi[g]['gems']], sl, {'name': m['name'], 'gameId': m['gameId'],
+                                                            'variantId': m['variantId'], 'skillId': m['skillId'],
+                                                            'level': m.get('level', 1)}))
+    return out
 
 
 def luajit_count():
@@ -126,6 +160,7 @@ def main():
     ap.add_argument('--methods', default='search2')
     ap.add_argument('--edits', default='all', help="edit budget from the build ('all': no limit)")
     ap.add_argument('--restarts', type=int, default=6)
+    ap.add_argument('--seq-restarts', type=int, default=None, help='restarts of seq\'s tree search')
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--out', default='suite')
     ap.add_argument('--report', default=None, help='print the table of an earlier result')
@@ -167,6 +202,7 @@ def main():
                    'objective': case.get('objective', 'orb'), 'budget': budget, 'pool_limits': pool_limits}
             ref = Search(pool, tr, st['alloc'], st['attrs'], groups, ctx['objective'], 1.0, budget, 7, pool_limits,
                          log=lambda *_: None)
+            ctx['ref'] = ref
             sk = skeleton(tr, st['alloc'], st['attrs'], ref.pinned)
             for start in starts:
                 for m in methods:
@@ -179,11 +215,15 @@ def main():
                              'seconds': round(time.time() - t, 1), 'edits': s.edits(alloc, attrs),
                              'allowed': not s.limits.broken(final),
                              'lint_errors': len([f for f in L.structural(tr, alloc, attrs) if f[0] == L.ERROR])}
+                        gem_changes = getattr(s, 'gem_changes', None)
+                        if gem_changes is not None:
+                            r['gems'] = gem_changes
                         runs.append(r)
                         key = (r['task'], m)
                         if r['allowed'] and (key not in best or r['final'] > best[key]['final']):
                             best[key] = r
-                            kept[key] = (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits)
+                            kept[key] = (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits,
+                                         s.limits, gem_changes, ctx.get('gem_info'))
                         print('%-12s %-8s seed %d: %+.2f%%, %d evals, %.1fs%s' % (
                             r['task'], m, seed, 100.0 * (r['final'] / r['build_value'] - 1), r['evals'],
                             r['seconds'], '' if r['allowed'] else ' (breaks a constraint)'), flush=True)
@@ -191,10 +231,21 @@ def main():
     search_seconds = time.time() - t0
 
     checks = []
-    for key, (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits) in kept.items():
+    for key, (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits, limits, gem_changes,
+              gem_info) in kept.items():
         out = os.path.join(cfg['work'], '%s_%s_%s_%s.xml' % (a.out, case['name'], key[0].split('/')[1], key[1]))
-        buildxml.save(out, buildxml.write_spec(xml, spec, alloc, attrs, title='poe2opt %s %s' % key))
-        errs, rel = check_file(cfg, tr, out, path, pool_limits, groups, final, log_name='suite_check.log')
+        new = buildxml.write_spec(xml, spec, alloc, attrs, title='poe2opt %s %s' % key)
+        if gem_changes:
+            new = buildxml.set_gems(new, buildxml.active(xml, 'Skills', 'activeSkillSet') or 1,
+                                    gem_edits(gem_info, gem_changes))
+        buildxml.save(out, new)
+        errs, rel, reload = check_file(cfg, tr, out, path, pool_limits, groups, final, log_name='suite_check.log',
+                                       full=True)
+        if gem_changes is not None:
+            # gems changed: every field must match, and the constraints must hold on what PoB reloads
+            rel = max(rel, gems.max_rel_diff(final, reload)[0])
+            if limits.broken(reload):
+                rel = float('inf')
         checks.append({'cell': '%s %s' % key, 'file': os.path.basename(out), 'lint_errors': len(errs),
                        'reload_max_rel_diff': rel})
 

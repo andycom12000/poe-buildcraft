@@ -37,16 +37,17 @@ def describe(tr, i):
     return '%s %s' % (n.get('dn'), ('[' + '; '.join(n.get('sd') or []) + ']') if n.get('type') != 'Notable' else '')
 
 
-def check_file(cfg, tr, path, build, limits, groups, final, log_name='opt_check.log'):
+def check_file(cfg, tr, path, build, limits, groups, final, log_name='opt_check.log', full=False):
     """(lint errors, largest relative CombinedDPS difference) of a written build file: lint against the build it came
-    from, and PoB loading it afresh must give the numbers the search saw (final)."""
+    from, and PoB loading it afresh must give the numbers the search saw (final). full: the reload's result too, as a
+    third item (to compare every field, gems.max_rel_diff)."""
     with E.Worker(cfg, log_name=log_name) as w:
         found, _ = L.lint_file(w, tr, path, build, limits=limits)
         reload = w.call('reload', path=path.replace('\\', '/'), groups=groups)
     errs = [f for f in found if f[0] == L.ERROR]
     rel = max(abs(x.get('CombinedDPS', 0) - y.get('CombinedDPS', 0)) / max(y.get('CombinedDPS', 1), 1)
               for x, y in zip(final['groups'], reload['groups']))
-    return errs, rel
+    return (errs, rel, reload) if full else (errs, rel)
 
 
 def check_pages(cfg, path, pages, groups, tag=''):

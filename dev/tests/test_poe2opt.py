@@ -1,6 +1,6 @@
 """poe2opt pieces that need no PoB: tree rules (tree.py), the lint's structural layer, build file rewriting (passives
 and support gems), the tools that check results (identical.py, compare.py), deliver.py, the statistics of
-linearity.py, suite.py's table and gems.py's rules for which supports may go where."""
+linearity.py, suite.py's table, gems.py's rules for which supports may go where and alternate.py's tree test."""
 import os
 import sys
 import tempfile
@@ -9,6 +9,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'poe2opt'))
 
+import alternate  # noqa: E402
 import buildxml  # noqa: E402
 import compare  # noqa: E402
 import deliver  # noqa: E402
@@ -662,6 +663,19 @@ class GemRules(unittest.TestCase):
         self.assertEqual(gems.tighter(base, res(ReqStr=30, ManaPerSecondCost=4), 'sum'), [])
         self.assertEqual(gems.tighter(base, res(ReqStr=55, ManaPerSecondCost=6), 'sum'), ['Str', 'Mana'])
         self.assertEqual(gems.tighter(base, res(ReqStr=45), 'sum'), [])     # still no shortfall
+
+    def test_suite_writes_gem_changes(self):
+        info = {'groups': [{'index': 1, 'gems': [{'name': 'Spark'}, {'name': 'Freeze'}]}],
+                'candidates': {'1': [{'key': 'k/EF', 'name': 'Elemental Focus', 'gameId': 'g/EF', 'variantId': 'EF',
+                                      'skillId': 'SupportEF', 'level': 1}]}}
+        self.assertEqual(suite.gem_edits(info, [[1, 2, 'k/EF']]), [(['Spark', 'Freeze'], 2, {
+            'name': 'Elemental Focus', 'gameId': 'g/EF', 'variantId': 'EF', 'skillId': 'SupportEF', 'level': 1})])
+
+    def test_same_tree_ignores_attributes_of_nodes_not_allocated(self):
+        a = ({1: 0, 2: 0}, {2: 'Strength', 9: 'Dexterity'})
+        self.assertTrue(alternate.same_tree(a, ({1: 0, 2: 0}, {2: 'Strength'})))
+        self.assertFalse(alternate.same_tree(({1: 0, 2: 0}, {2: 'Strength'}), ({1: 0, 2: 0}, {2: 'Dexterity'})))
+        self.assertFalse(alternate.same_tree(({1: 0, 2: 0}, {}), ({1: 0, 2: 1}, {})))
 
     def test_max_rel_diff_compares_shared_fields(self):
         a = {'groups': [{'X': 100, 'Y': 1}, {'X': 50}]}

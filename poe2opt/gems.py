@@ -122,10 +122,11 @@ def allowed(state, slot, cand, group_info, meta):
 
 
 class GemSearch:
-    """Support gems of the DPS groups, on the loaded build or with a tree (add, remove) applied to it."""
+    """Support gems of the DPS groups, on the loaded build or with a tree (add, remove) applied to it. limits and
+    pinned ({slot: why} of another GemSearch): the build's, when the tree is not the build's (alternate.py)."""
 
     def __init__(self, pool, info, groups, kind, limits=None, ehp_factor=1.0, tree=None, start=None, log=print,
-                 config_gems=False, exclude=(), free=()):
+                 config_gems=False, exclude=(), free=(), pinned=None):
         self.pool, self.groups, self.kind, self.log = pool, list(groups), kind, log
         self.tree = tree or ([], [])
         self.cache, self.evals = {}, 0
@@ -149,11 +150,11 @@ class GemSearch:
         self.limits = limits or O.Limits(self.base, ehp_factor, kind=kind)
         self.base_value = self.value(self.base)
         slots = sorted(self.orig)
-        off = self.evaluate([self._with(self.orig, sl, None) for sl in slots])
+        off = self.evaluate([self._with(self.orig, sl, None) for sl in slots]) if pinned is None else []
         self.removal = {sl: (self.value(r) / self.base_value - 1, tighter(self.base, r, kind))
                         for sl, r in zip(slots, off)}
-        self.pinned = {}        # slot -> why
-        for sl in slots:
+        self.pinned = dict(pinned) if pinned is not None else {}        # slot -> why
+        for sl in (slots if pinned is None else []):
             unmapped = (self.meta.get(self.orig[sl]) or {}).get('unmapped')
             if self.removal[sl][0] >= -REL and not self.removal[sl][1]:
                 self.pinned[sl] = 'no value in PoB'
