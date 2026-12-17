@@ -1,6 +1,6 @@
 """The fixed measurement suite (roadmap M): every case x start x seed in one command, one table.
 
-usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch] [--seeds 1,2,3]
+usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch,zero] [--seeds 1,2,3]
                                [--methods search2,c2] [--edits all] [--restarts 6] [--search2-restarts N]
                                [--plan-step 10] [--plan-radius 10] [--plan-solutions 4] [--workers 8] [--out NAME]
        python poe2opt/suite.py --report RESULT.json
@@ -8,8 +8,10 @@ usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,sc
 The cases are in a JSON file, by default suite.json in the fixtures folder (local, like the fixtures themselves):
   {"cases": [{"name": "p7", "build": "<file in the fixtures folder>", "dps": "Spark,Orb of Storms",
               "objective": "orb", "ws_extra": "2:2"}, ...]}
-Starts: build (the build's tree) and scratch (its skeleton: start nodes, ascendancy and pinned nodes, as
-budget.py --scratch grows it). The edit budget counts from the build; constraints and pins come from the build.
+Starts: build (the build's tree), scratch (its skeleton: start nodes, ascendancy and pinned nodes, as budget.py
+--scratch grows it, with the build's paths to the pins) and zero (start nodes, ascendancy and the pins joined by
+shortest paths: tree.from_start, roadmap G). The edit budget counts from the build; constraints and pins come from the
+build.
 Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
 only difference between the runs of a cell.
 Methods (METHODS; with two or more, each cell gets compare.py's verdict: same compute, enough seeds, gap beyond the
@@ -194,7 +196,7 @@ def main():
         want = a.cases.split(',')
         cases = [c for c in cases if c['name'] in want]
     starts, seeds, methods = a.starts.split(','), [int(x) for x in a.seeds.split(',')], a.methods.split(',')
-    unknown = [m for m in methods if m not in METHODS] + [s for s in starts if s not in ('build', 'scratch')]
+    unknown = [m for m in methods if m not in METHODS] + [s for s in starts if s not in ('build', 'scratch', 'zero')]
     if unknown:
         raise SystemExit('unknown: %s' % ', '.join(unknown))
     budget = UNLIMITED if a.edits == 'all' else int(a.edits)
@@ -222,11 +224,19 @@ def main():
                          log=lambda *_: None)
             ctx['ref'] = ref
             sk = skeleton(tr, st['alloc'], st['attrs'], ref.pinned)
+            zero = None
+            if 'zero' in starts:
+                za, zat, left = T.from_start(tr, st['alloc'], st['attrs'], ref.pinned, ref.travel_attr)
+                if left:
+                    raise SystemExit('%s: pins the zero start cannot join: %s' % (case['name'], left))
+                zero = (za, zat)
+                print('%s: zero start %d nodes, skeleton %d, build %d' % (case['name'], len(za), len(sk[0]),
+                                                                      len(st['alloc'])), flush=True)
             for start in starts:
                 for m in methods:
                     for seed in seeds:
                         t = time.time()
-                        s, alloc, attrs = METHODS[m](ctx, sk if start == 'scratch' else None, seed, a)
+                        s, alloc, attrs = METHODS[m](ctx, {'scratch': sk, 'zero': zero}.get(start), seed, a)
                         final = s.evaluate([(alloc, attrs)])[0]
                         r = {'task': '%s/%s' % (case['name'], start), 'algo': m, 'seed': seed,
                              'final': s.value(final), 'build_value': s.base_value, 'evals': s.evals,

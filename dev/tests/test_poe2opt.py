@@ -369,6 +369,44 @@ SEARCH_NODES = [
 SEARCH_VALUES = {4: 1, 6: 5, 7: 2}
 
 
+class FromStart(unittest.TestCase):
+    def test_only_the_pins_and_their_shortest_paths_stay(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        full = {i: 0 for i in range(1, 8)}
+        self.assertEqual(T.from_start(t, full, {}, {7}, 'Intelligence'), ({1: 0, 2: 0, 5: 0, 6: 0, 7: 0}, {}, []))
+        self.assertEqual(sorted(T.from_start(t, full, {}, {4, 7}, 'Intelligence')[0]), [1, 2, 3, 4, 5, 6, 7])
+        # nothing pinned: the class start alone
+        self.assertEqual(T.from_start(t, full, {}, set(), 'Intelligence')[0], {1: 0})
+
+    def test_a_pin_the_search_cannot_add_is_still_joined(self):
+        nodes = [dict(n, unknown=True) if n['id'] == 7 else n for n in SEARCH_NODES]
+        t = T.Tree(nodes, 1)
+        self.assertFalse(t.addable(7))
+        self.assertEqual(sorted(T.from_start(t, {i: 0 for i in range(1, 8)}, {}, {7}, 'x')[0]), [1, 2, 5, 6, 7])
+        # but a path does not pass through one
+        nodes = [dict(n, unknown=True) if n['id'] == 6 else n for n in SEARCH_NODES]
+        alloc, _, left = T.from_start(T.Tree(nodes, 1), {i: 0 for i in range(1, 8)}, {}, {7}, 'x')
+        self.assertEqual((alloc, left), ({1: 0}, [7]))
+
+    def test_weapon_set_pins(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        # f7 in weapon set 1: its path is shared, f7 keeps its mode
+        self.assertEqual(T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 0, 7: 1}, {}, {7}, 'x')[0],
+                         {1: 0, 2: 0, 5: 0, 6: 0, 7: 1})
+        # e6 and f7 both pins of weapon set 1: f7 hangs on e6 in that set, no shared node after a set's node
+        self.assertEqual(T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 1, 7: 1}, {}, {6, 7}, 'x')[0],
+                         {1: 0, 2: 0, 5: 0, 6: 1, 7: 1})
+        # a shared pin behind a weapon-set pin: the set's pin is not passed (it would become shared), so f7 is left
+        alloc, _, left = T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 1, 7: 0}, {}, {6, 7}, 'x')
+        self.assertEqual((alloc, left), ({1: 0, 2: 0, 5: 0, 6: 1}, [7]))
+
+    def test_attribute_nodes_on_a_new_path(self):
+        nodes = [dict(n, attr=True) if n['id'] in (2, 5) else n for n in SEARCH_NODES]
+        t = T.Tree(nodes, 1)
+        _, at, _ = T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 0}, {2: 'Strength'}, {6}, 'Intelligence')
+        self.assertEqual(at, {2: 'Strength', 5: 'Intelligence'})
+
+
 class Searches(unittest.TestCase):
     def run_search(self, cls, start=None, **kw):
         t = T.Tree(SEARCH_NODES, 1)

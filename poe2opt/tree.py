@@ -231,6 +231,42 @@ class Tree:
             out[t] = p[::-1]
         return out
 
+    def nearest_path(self, alloc, mode, targets, avoid=()):
+        """The shortest path of new nodes from the tree to one of targets ({node: its mode}): [node, ..., target], or
+        None. The path's nodes take `mode` and start from what a path of that mode may use (shared nodes, and the
+        mode's own); they are addable nodes, the target may be one the search cannot add (a parse gap). A target of
+        another mode than the path's is allowed only at the end of a shared path. A path does not pass avoid, nor,
+        like paths_from, keystones, nor in a weapon set unallocated sockets."""
+        roots = self.reach(alloc).get(mode, set()) | {i for i in alloc if self.nodes[i].get('type') == 'ClassStart'}
+
+        def ok(v):
+            if v in alloc or v in prev or (v in avoid and v not in targets):
+                return False
+            if v in targets:
+                return targets[v] in self.modes_for(v, (0, 1, 2, 3)) and (mode == 0 or targets[v] == mode)
+            return self.addable(v) and mode in self.modes_for(v, (0, 1, 2, 3))
+        prev, q = {}, deque()
+        for u in roots:
+            for v in self.adj[u]:
+                if ok(v):
+                    prev[v] = None
+                    q.append(v)
+        while q:
+            u = q.popleft()
+            if u in targets:
+                p = []
+                while u is not None:
+                    p.append(u)
+                    u = prev[u]
+                return p[::-1]
+            if (mode and self.is_global(u)) or self.nodes[u].get('type') == 'Keystone':
+                continue
+            for v in self.adj[u]:
+                if ok(v):
+                    prev[v] = u
+                    q.append(v)
+        return None
+
     def removable(self, alloc, keep=()):
         """Allocated main-tree nodes whose removal alone leaves every other node reachable.
 
@@ -305,6 +341,38 @@ class Tree:
             if not self.unreachable(rest):
                 out.append(i)
         return out
+
+
+def from_start(tr, alloc, attrs, keep, travel_attr):
+    """The build cut back to its class start and ascendancy, with the nodes of keep it has (the pins: nodes the search
+    cannot judge) joined to them again by shortest paths, nearest pin first; every other node goes, the build's paths
+    to the pins too (roadmap G). Shared pins first, so that no weapon-set path stands in their way; a pin keeps its
+    mode, and its path is shared unless a path in the pin's weapon set is shorter or the only one. Attribute nodes take
+    their attribute in the build, or travel_attr. Returns (alloc, attrs, the pins it could not join)."""
+    sk = {i: m for i, m in alloc.items() if tr.is_start(i) or tr.is_asc(i)}
+    at = {i: x for i, x in attrs.items() if i in sk}
+    left = []
+    pending = {i for i in keep if i in alloc and i not in sk}       # a path does not pass a pin not joined yet
+    for shared in (True, False):
+        todo = {i for i in keep if i in alloc and i not in sk and (alloc[i] == 0) == shared}
+        while todo:
+            best = None
+            for mode in [0] + sorted({alloc[i] for i in todo} - {0}):
+                targets = {i: alloc[i] for i in todo if mode == 0 or alloc[i] == mode}
+                path = tr.nearest_path(sk, mode, targets, avoid=pending)
+                if path and (best is None or len(path) < len(best[1])):
+                    best = (mode, path)
+            if best is None:
+                left += sorted(todo)
+                break
+            mode, path = best
+            for i in path:
+                sk[i] = alloc[i] if i == path[-1] else mode
+                if tr.nodes[i].get('attr'):
+                    at[i] = attrs.get(i) if i in alloc and attrs.get(i) else travel_attr
+            todo -= set(path)
+            pending -= set(path)
+    return sk, at, sorted(left)
 
 
 def diff(base_alloc, base_attrs, alloc, attrs):
