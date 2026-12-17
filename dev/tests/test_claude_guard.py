@@ -1,0 +1,85 @@
+"""dev/hooks/claude_guard.py, with made-up paths: a fake Builds folder and a Settings.xml that does not exist."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hooks'))
+
+import claude_guard as G  # noqa: E402
+
+
+def main_checkout(path):
+    return os.path.basename(os.path.normpath(path)) == 'main'
+
+
+class Builds(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.builds = os.path.join(self.tmp.name, 'PoB2', 'Builds')
+        os.makedirs(self.builds)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_writing_into_builds_is_blocked_and_points_at_deliver(self):
+        why = G.verdict('Write', {'file_path': os.path.join(self.builds, 'bc_x.xml')}, self.tmp.name, [self.builds])
+        self.assertIn('poe2opt/deliver.py', why)
+
+    def test_copying_into_builds_is_blocked(self):
+        cmd = 'cp out.xml "%s/bc_x.xml"' % self.builds.replace('\\', '/')
+        self.assertTrue(G.verdict('Bash', {'command': cmd}, self.tmp.name, [self.builds]))
+
+    def test_writing_elsewhere_and_running_deliver_pass(self):
+        self.assertIsNone(G.verdict('Write', {'file_path': os.path.join(self.tmp.name, 'w.xml')}, self.tmp.name,
+                                    [self.builds]))
+        self.assertIsNone(G.verdict('Bash', {'command': 'python -X utf8 poe2opt/deliver.py o.xml bc_x --note n'},
+                                    self.tmp.name, [self.builds]))
+
+    def test_reading_settings_xml_is_blocked_with_or_without_builds(self):
+        path = os.path.join(self.tmp.name, 'PoB2', 'Settings.xml')
+        for builds in ([self.builds], []):
+            self.assertTrue(G.verdict('Read', {'file_path': path}, self.tmp.name, builds))
+            self.assertTrue(G.verdict('Bash', {'command': 'cat "%s"' % path.replace('\\', '/')}, self.tmp.name,
+                                      builds))
+
+
+class Git(unittest.TestCase):
+    def v(self, cmd, cwd='main', posix=True):
+        return G.git_verdict(cmd, cwd, posix=posix, main_checkout=main_checkout)
+
+    def test_bare_stash_and_pop_are_blocked_anywhere(self):
+        for cmd in ('git stash', 'git stash pop', 'git stash push -u', 'git stash save'):
+            self.assertTrue(self.v(cmd, cwd='wt'), cmd)
+
+    def test_tagged_stash_and_apply_pass(self):
+        for cmd in ('git stash push -u -m wip-tag', 'git stash apply abc123', 'git stash list',
+                    'git stash push --message=x'):
+            self.assertIsNone(self.v(cmd, cwd='wt'), cmd)
+
+    def test_add_all_and_commit_all_are_blocked_in_the_main_checkout_only(self):
+        for cmd in ('git add -A', 'git add .', 'git add --all', 'git add -u', 'git commit -am "x"',
+                    'git commit --all -m x', 'cd ../main && git add -A', 'git -C ../main add -A'):
+            cwd = 'wt' if '../main' in cmd else 'main'
+            self.assertTrue(self.v(cmd, cwd=cwd), cmd)
+            if '../main' not in cmd:
+                self.assertIsNone(self.v(cmd, cwd='wt'), cmd)
+
+    def test_adding_by_path_and_plain_commits_pass(self):
+        for cmd in ('git add CLAUDE.md poe2opt/x.py', 'git commit -m "add -A to the docs"', 'git commit --amend',
+                    'git status && git log -1'):
+            self.assertIsNone(self.v(cmd), cmd)
+
+    def test_powershell_commands_are_read_too(self):
+        self.assertTrue(self.v('Set-Location ..\\main; git add -A', cwd='wt', posix=False))
+
+
+class Checkouts(unittest.TestCase):
+    def test_this_worktree_or_clone_is_recognised(self):
+        root = G.checkout_of(os.path.join(G.ROOT, 'dev', 'hooks'))
+        self.assertEqual(os.path.normcase(root), os.path.normcase(G.ROOT))
+        self.assertEqual(G.is_main_checkout(G.ROOT), os.path.isdir(os.path.join(G.ROOT, '.git')))
+
+
+if __name__ == '__main__':
+    unittest.main()

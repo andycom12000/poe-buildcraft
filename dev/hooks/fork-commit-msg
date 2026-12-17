@@ -1,0 +1,7 @@
+#!/bin/sh
+# commit-msg hook for the PoB2 engine fork, copied there by dev/install_hooks.py: a fork commit names no upstream
+# issue or pull request (#1234, .../issues/1234, .../pull/1234), since GitHub shows the reference on the upstream page.
+if grep -v '^#' "$1" | grep -qiE '(^|[^&[:alnum:]])#[0-9]+|/(issues|pull)/[0-9]+'; then
+  echo 'commit-msg: the message names an issue or pull request number; fork commits leave upstream numbers out' >&2
+  exit 1
+fi

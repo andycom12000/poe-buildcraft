@@ -10,12 +10,12 @@
 
 ## commit 之前
 
-- 跑 `python dev/check_all.py`，全部通過才 commit。它跑 plugin 工具的單元測試、`dev/check_docs.py`（文件、連結、私人字詞），以及 `claude plugin validate`。
+- 跑 `python dev/check_all.py`，全部通過才 commit；它的開頭寫了跑哪些檢查。每個 clone 先跑一次 `python dev/install_hooks.py`：push 前自動跑 `check_all`，commit message 有私人字詞時擋下。PR 上 CI（`.github/workflows/check.yml`）也跑同一套。
 - 改 `plugins/buildcraft/` 的文件之前，先讀 `dev/check_docs.py` 開頭的說明：哪些行是引述，要逐字保留；哪些標題被其他檔案連結；哪些詞不能用。
 
 ## 公開 repo
 
-- 程式碼、文件、commit message、PR 說明只寫相對路徑和通用名稱。本機路徑、使用者名稱、帳號、角色名都留在 repo 外。`check_docs.py` 的 PRIVATE 檢查會掃 working tree，但不掃 commit message 和 PR 說明。
+- 程式碼、文件、commit message、PR 說明只寫相對路徑和通用名稱。本機路徑、使用者名稱、帳號、角色名都留在 repo 外。`check_docs.py` 的 PRIVATE 檢查掃 working tree；commit message 由 hook 和 `check_all` 掃，PR 說明由 CI 掃。開 PR 前也可以自己跑 `python dev/check_docs.py --message <檔案>`。
 - 只存在作者電腦上的東西（攻略資料、測資、研究筆記、私人規則）放 `.buildcraft/`，它在 `.gitignore` 裡。
 - 在作者的電腦上：碰 PoB2 的資料夾、使用者的 build 檔、上游 PoB2，或做優化器的工作之前，先讀 `.buildcraft/CLAUDE.md`。從主 checkout 開的 session 不會自動載入它。
 
@@ -24,6 +24,10 @@
 - 文件、訊息、commit message 用繁體中文（台灣用語）。commit 標題的格式是「範圍：做了什麼」，例如 `poe2opt：…`、`PoB 的坑：…`。
 - 主 checkout 可能有好幾個 session 同時在用，裡面可能有別人還沒 commit 的改動。自己的工作開分支、在 worktree 裡做（目前用過 `.buildcraft/wt/` 和 `.claude/worktrees/`）。在主 checkout 只用 `git add <路徑>` 加自己的檔案，不用 `git add -A`、`commit -a` 或沒加標籤的 `git stash`。
 
-## plugin 的 guard hook 在這裡不生效
+## 這個 repo 的 Claude Code hook
 
-`plugins/buildcraft/hooks/hooks.json` 的 guard，會擋下直接改使用者 PoB build 檔、整份讀 `Settings.xml` 的動作。但它只認得 `.mcp.json` 裡有 pob 伺服器的專案資料夾。這個 repo 沒有 `.mcp.json`，所以在這裡碰真的 PoB 資料夾時，沒有 guard 會擋，要自己守住那些規則。
+`.claude/settings.json` 註冊了 `dev/hooks/claude_guard.py`，擋下：
+- 寫進、複製進 PoB 的 Builds 資料夾（給使用者的檔案走 `poe2opt/deliver.py`）、整份讀任何 `Settings.xml`；
+- 沒加標籤的 `git stash`、`git stash pop`；主 checkout 裡的 `git add -A`、`git commit -a` 這類會帶走別人改動的指令。
+
+它只在從有這個檔案的 checkout 開的 session 生效，而且指令是用文字比對的。被擋時照它說的另一種做法做，不要繞過。

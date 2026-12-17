@@ -29,5 +29,5 @@
 ## 引擎 fork
 
 - 引擎是 PoB2 的 fork，跑 `bc/release` 分支：上游的 release 加上我們的修正。
-- fork 的 commit message 不寫上游的 issue 或 PR 編號。
+- fork 的 commit message 不寫上游的 issue 或 PR 編號（`dev/install_hooks.py` 裝在 fork 的 commit-msg hook 會擋）。
 - 要送到上游的東西（PR、issue、留言）都由使用者本人送出。上游規定 AI 不能開 PR，也不能代寫 PR 說明。

@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Read|Grep)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": ["-X", "utf8", "${CLAUDE_PROJECT_DIR}/dev/hooks/claude_guard.py"],
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

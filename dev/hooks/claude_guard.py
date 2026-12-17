@@ -1,0 +1,157 @@
+"""Claude Code PreToolUse hook of this repo (registered in .claude/settings.json): reads the tool call as JSON on stdin,
+exits 2 with the reason on stderr to block it.
+
+usage: python -X utf8 dev/hooks/claude_guard.py
+
+Blocks
+  - what the plugin's guard blocks (plugins/buildcraft/tools/hooks/guard.py), for the PoB Builds folders listed as
+    "pob_builds" in .buildcraft/local.json of the main checkout: writing, copying or moving into them other than
+    through poe2opt/deliver.py, deleting or renaming the user's files there; and reading any Settings.xml whole
+    (PoB keeps the account's session token in it), with or without that file.
+  - git commands that would take other sessions' work along:
+      git stash, git stash pop, git stash push without -m: the stash stack is shared by every worktree.
+      git add -A / --all / -u / --update / . / :/ and git commit -a / --all (-am ...) in the main checkout, which
+      other sessions use with changes of their own not committed yet.
+Shell commands are matched by text, like the plugin's guard: a script that runs git itself is not caught.
+"""
+import json
+import os
+import re
+import shlex
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, 'plugins', 'buildcraft', 'tools', 'hooks'))
+
+import guard  # noqa: E402
+
+SPLIT = re.compile(r'&&|\|\||[;|\n]')
+DELIVER = 'files for the user go through poe2opt/deliver.py (bc_ names, never replaces a file, ASCII only)'
+
+
+def git_dir(root):
+    """The .git of a checkout: the folder itself, or where a worktree's .git file points."""
+    dot = os.path.join(root, '.git')
+    if os.path.isdir(dot):
+        return dot
+    with open(dot, encoding='utf-8') as f:
+        gitdir = f.read().split('gitdir:', 1)[1].strip()
+    return gitdir if os.path.isabs(gitdir) else os.path.normpath(os.path.join(root, gitdir))
+
+
+def common_dir(root):
+    """The .git that all worktrees of root's repository share."""
+    gitdir = git_dir(root)
+    path = os.path.join(gitdir, 'commondir')
+    if not os.path.isfile(path):
+        return gitdir
+    with open(path, encoding='utf-8') as f:
+        return os.path.normpath(os.path.join(gitdir, f.read().strip()))
+
+
+def checkout_of(path):
+    """The checkout folder holding path (the nearest folder up with a .git), or None."""
+    path = os.path.abspath(path)
+    while True:
+        if os.path.exists(os.path.join(path, '.git')):
+            return path
+        parent = os.path.dirname(path)
+        if parent == path:
+            return None
+        path = parent
+
+
+def is_main_checkout(path):
+    """True when path is inside this repository's main checkout (not one of its worktrees)."""
+    root = checkout_of(path)
+    if not root or not os.path.isdir(os.path.join(root, '.git')):
+        return False
+    return os.path.normcase(common_dir(root)) == os.path.normcase(common_dir(ROOT))
+
+
+def local_config():
+    main = os.path.dirname(common_dir(ROOT))
+    path = os.path.join(main, '.buildcraft', 'local.json')
+    if not os.path.isfile(path):
+        return {}
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def words(segment, posix):
+    try:
+        return shlex.split(segment, posix=posix)
+    except ValueError:
+        return segment.split()
+
+
+def git_verdict(cmd, cwd, posix=True, main_checkout=is_main_checkout):
+    """The reason to block a shell command for its git stash / add / commit, or None."""
+    for seg in SPLIT.split(cmd):
+        w = [x.strip('"\'') for x in words(seg, posix)]
+        if not w:
+            continue
+        if w[0].lower() in ('cd', 'pushd', 'set-location', 'sl', 'chdir') and len(w) > 1:
+            cwd = os.path.join(cwd, os.path.expanduser(w[1]))
+            continue
+        if os.path.basename(w[0]).lower() not in ('git', 'git.exe'):
+            continue
+        where, i = cwd, 1
+        while i < len(w) and w[i].startswith('-'):
+            if w[i] == '-C' and i + 1 < len(w):
+                where = os.path.join(where, w[i + 1])
+                i += 1
+            elif w[i] == '-c':
+                i += 1
+            i += 1
+        if i >= len(w):
+            continue
+        sub, args = w[i], w[i + 1:]
+        if sub == 'stash':
+            action = args[0] if args and not args[0].startswith('-') else 'push'
+            if action == 'pop' or (action in ('push', 'save') and not (
+                    {'-m', '--message'} & set(args) or any(a.startswith('--message=') for a in args))):
+                return ('"%s": the stash stack is shared by every worktree and session. Use a WIP commit, or '
+                        'git stash push -u -m <tag>, then git stash apply <sha> (not pop)' % seg.strip())
+        if sub in ('add', 'commit') and main_checkout(where):
+            flags = [a for a in args if a.startswith('-') and not a.startswith('--')]
+            if sub == 'add' and ({'-A', '--all', '-u', '--update', '.', ':/', '*'} & set(args)
+                                 or any('A' in f or 'u' in f for f in flags)):
+                return ('"%s" in the main checkout, where other sessions have changes not committed yet: add your '
+                        'own files by path' % seg.strip())
+            if sub == 'commit' and ('--all' in args or any('a' in f for f in flags)):
+                return ('"%s" in the main checkout, where other sessions have changes not committed yet: add your '
+                        'own files by path, then commit' % seg.strip())
+    return None
+
+
+def verdict(tool, args, cwd, builds_dirs):
+    for builds in [guard.norm(b) for b in builds_dirs or []] or [None]:
+        why = guard.verdict(tool, args, builds, cwd)
+        if why:
+            return why.replace(guard.WRITE_BUILD, DELIVER)
+    if tool in ('Bash', 'PowerShell'):
+        return git_verdict(args.get('command') or '', cwd, posix=tool == 'Bash')
+    return None
+
+
+def main():
+    try:
+        event = json.loads(sys.stdin.buffer.read().decode('utf-8') or '{}')
+    except ValueError:
+        return 0
+    tool, args = event.get('tool_name') or '', event.get('tool_input') or {}
+    cwd = event.get('cwd') or os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd()
+    needs_builds = tool in guard.FILE_TOOLS or tool in ('Bash', 'PowerShell')
+    builds = local_config().get('pob_builds', []) if needs_builds else []
+    why = verdict(tool, args, cwd, builds)
+    if why:
+        sys.stderr.write('Blocked by dev/hooks/claude_guard.py: %s\n' % why)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    for _s in (sys.stdout, sys.stderr):
+        _s.reconfigure(encoding='utf-8')
+    sys.exit(main())
