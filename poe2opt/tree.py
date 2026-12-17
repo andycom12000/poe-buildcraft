@@ -28,6 +28,9 @@ class Tree:
         self.asc_set = {i for i, n in self.nodes.items() if n.get('asc')}
         self.start_set = {i for i, n in self.nodes.items() if n.get('type') in START_TYPES}
         self.main_set = set(self.nodes) - self.asc_set - self.start_set
+        self.class_starts = {i for i, n in self.nodes.items() if n.get('type') == 'ClassStart'}
+        self.asc_starts = {i for i, n in self.nodes.items() if n.get('type') == 'AscendClassStart'}
+        self.blocked = set()    # nodes the optimizer may not allocate (set by the search: keystones the build lacks)
 
     def is_global(self, i):
         n = self.nodes[i]
@@ -58,14 +61,34 @@ class Tree:
 
     def reach(self, alloc):
         """{mode: set of allocated main-tree nodes reachable for a node of that mode}, plus 'asc'."""
-        roots = [i for i in alloc if self.nodes[i].get('type') == 'ClassStart']
-        main = self.main_set
-        r = {0: self._bfs(alloc, roots, lambda v: v in main and alloc[v] == 0)}
-        for k in sorted(set(alloc.values()) - {0}):
-            r[k] = self._bfs(alloc, roots, lambda v, k=k: v in main and alloc[v] in (0, k))
-        aroots = [i for i in alloc if self.nodes[i].get('type') == 'AscendClassStart']
+        adj, main = self.adj, self.main_set
+        r0 = {i for i in self.class_starts if i in alloc}
+        q = list(r0)
+        while q:
+            for v in adj[q.pop()]:
+                if v not in r0 and alloc.get(v) == 0 and v in main:
+                    r0.add(v)
+                    q.append(v)
+        r = {0: r0}
+        for k in set(alloc.values()) - {0}:
+            # a weapon set reaches everything shared does, and on from there through shared nodes and its own
+            rk = set(r0)
+            q = list(r0)
+            while q:
+                for v in adj[q.pop()]:
+                    if v not in rk and alloc.get(v) in (0, k) and v in main:
+                        rk.add(v)
+                        q.append(v)
+            r[k] = rk
         asc = self.asc_set - self.start_set
-        r['asc'] = self._bfs(alloc, aroots, lambda v: v in asc)
+        ra = {i for i in self.asc_starts if i in alloc}
+        q = list(ra)
+        while q:
+            for v in adj[q.pop()]:
+                if v not in ra and v in alloc and v in asc:
+                    ra.add(v)
+                    q.append(v)
+        r['asc'] = ra
         return r
 
     def unreachable(self, alloc):
@@ -107,7 +130,7 @@ class Tree:
             return False
         if n.get('type') not in ('Normal', 'Notable', 'Keystone'):
             return False
-        return not (n.get('unknown') or n.get('extra') or n.get('free') or n.get('unlock'))
+        return not (n.get('unknown') or n.get('extra') or n.get('free') or n.get('unlock') or i in self.blocked)
 
     def modes_for(self, i, modes):
         """Modes node i may take: keystones and sockets are shared only."""

@@ -6,6 +6,7 @@ this machine):
   POE2OPT_LUAJIT   luajit.exe
   POE2OPT_WORK     folder for logs and generated build files (default: work/ next to this file)
   POE2OPT_FIXTURES folder of the test builds the engine tests use (poe2opt/tests)
+  POE2OPT_ECO      1: leave Windows' power throttling on (see full_speed)
 
 A worker runs lua/opt_worker.lua with the engine's src as working directory, like PoB's own headless wrapper.
 """
@@ -19,6 +20,33 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKER_LUA = os.path.join(HERE, 'lua', 'opt_worker.lua')
+
+def full_speed(pid=None):
+    """Opt a process (default: this one) out of Windows 11's power throttling (EcoQoS). Windows throttles processes it
+    takes for background work, such as those a background app starts: measured on an i7-12700, a worker's evaluation
+    took 20 ms instead of 9, and 45 ms instead of 12 with 8 workers at once. Nothing on other systems, or with
+    POE2OPT_ECO=1. Workers also start at below-normal priority (Worker), so the user's own programs come first."""
+    if os.name != 'nt' or os.environ.get('POE2OPT_ECO') == '1':
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class State(ctypes.Structure):
+        _fields_ = [('Version', wintypes.ULONG), ('ControlMask', wintypes.ULONG), ('StateMask', wintypes.ULONG)]
+
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    h = k32.GetCurrentProcess() if pid is None else k32.OpenProcess(0x0200, False, pid)   # PROCESS_SET_INFORMATION
+    if not h:
+        return False
+    try:
+        st = State(1, 0x1, 0x0)     # PROCESS_POWER_THROTTLING_CURRENT_VERSION, EXECUTION_SPEED, not throttled
+        return bool(k32.SetProcessInformation(wintypes.HANDLE(h), 4, ctypes.byref(st), ctypes.sizeof(st)))
+    finally:
+        if pid is not None:
+            k32.CloseHandle(wintypes.HANDLE(h))
+
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -55,8 +83,10 @@ class Worker:
         env['POE2OPT_OVERLAY'] = overlay or ''
         log_path = os.path.join(cfg['work'], log_name or 'worker_%d.log' % threading.get_ident())
         self.log = open(log_path, 'wb')
+        flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == 'nt' else 0
         self.proc = subprocess.Popen([cfg['luajit'], WORKER_LUA], cwd=cfg['engine'], env=env, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=self.log)
+                                     stdout=subprocess.PIPE, stderr=self.log, creationflags=flags)
+        full_speed(self.proc.pid)
         self._read()            # the ready line
         self.summary = None
 
@@ -108,6 +138,7 @@ class Pool:
 
     def __init__(self, path, n, cfg=None, overlay=None):
         cfg = cfg or load_config()
+        full_speed()            # the search in this process too
         with ThreadPoolExecutor(n) as ex:
             self.workers = list(ex.map(lambda i: Worker(cfg, overlay, 'pool_%d.log' % i), range(n)))
             list(ex.map(lambda w: w.load(path), self.workers))
