@@ -1,0 +1,216 @@
+"""How far the numbers the optimizer uses are from the numbers PoB shows.
+
+usage: python poe2opt/fidelity.py BUILD.xml --dps "Spark,Orb of Storms" [--n 40] [--seed 1] [--out result.json]
+
+1. reload: random valid trees a few swaps away from the build. Each is evaluated with the fast calculator the
+   optimizer uses, then written to a build file, loaded by PoB and calculated the way the GUI does. Reports the
+   largest differences.
+2. accel: PoB's accelerate flags against the plain fast calculation, per kind of change (shared / weapon set I /
+   weapon set II, add / remove) and per call order (first call of a new calculator, or after other calls).
+"""
+import argparse
+import json
+import os
+import random
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import buildxml  # noqa: E402
+import engine as E  # noqa: E402
+import lint as L  # noqa: E402
+import tree as T  # noqa: E402
+
+FIELDS = ('CombinedDPS', 'TotalEHP', 'Life', 'EnergyShield', 'Mana', 'Str', 'Dex', 'Int', 'ManaRegenRecovery',
+          'ManaPerSecondCost', 'SpiritUnreserved', 'FireResist', 'ColdResist', 'LightningResist', 'ChaosResist')
+ACCEL = {
+    'items': {'requirementsItems': True},
+    'gems': {'requirementsGems': True},
+    'items+gems': {'requirementsItems': True, 'requirementsGems': True},
+    'skills': {'skills': True},
+    'items+gems+skills': {'requirementsItems': True, 'requirementsGems': True, 'skills': True},
+}
+
+
+def dps_groups(summary, names):
+    out = []
+    for n in names:
+        g = [x['index'] for x in summary['groups'] if x['name'] == n and x['enabled']]
+        if not g:
+            raise SystemExit('no enabled socket group whose first gem is %s' % n)
+        out.append(g[0])
+    return out
+
+
+def random_swap(tr, alloc, attrs, pool, rng):
+    """One point moved inside a pool: a removable node of that mode out, a frontier node of that mode in.
+    Returns (alloc, attrs, removed, added) or None."""
+    rem = [i for i in tr.removable(alloc) if alloc[i] == pool and not tr.is_global(i)]
+    if not rem:
+        return None
+    r = rng.choice(rem)
+    a2 = dict(alloc)
+    del a2[r]
+    front = [i for i in tr.frontier(a2, pool) if i != r and not (pool and tr.is_global(i))]
+    if not front:
+        return None
+    n = rng.choice(front)
+    a2[n] = pool
+    at2 = {i: v for i, v in attrs.items() if i != r}
+    if tr.nodes[n].get('attr'):
+        at2[n] = rng.choice(tr.nodes[n].get('options') or ['Strength', 'Dexterity', 'Intelligence'])
+    return a2, at2, r, n
+
+
+def random_candidate(tr, base_alloc, base_attrs, k, rng, pools=(0, 1, 2)):
+    for _ in range(100):
+        alloc, attrs = dict(base_alloc), dict(base_attrs)
+        ok = True
+        for _ in range(k):
+            r = random_swap(tr, alloc, attrs, rng.choice(pools), rng)
+            if not r:
+                ok = False
+                break
+            alloc, attrs = r[0], r[1]
+        if ok and not [f for f in L.structural(tr, alloc, attrs) if f[0] == L.ERROR]:
+            return alloc, attrs
+    raise RuntimeError('no valid random candidate')
+
+
+def rel(a, b):
+    if a == b:
+        return 0.0
+    return abs(a - b) / max(abs(b), 1e-9)
+
+
+def reload_check(path, names, n, seed, workers=6):
+    cfg = E.load_config()
+    xml = buildxml.load(path)
+    spec = buildxml.active(xml, 'Tree', 'activeSpec') or 1
+    st = buildxml.read_spec(xml, spec)
+    rng = random.Random(seed)
+    with E.Worker(cfg, log_name='fidelity_fast.log') as w:
+        s = w.load(path)
+        groups = dps_groups(s, names)
+        tr = T.Tree(w.call('tree')['nodes'], s['startNode'], s['ascendStartNode'])
+        cands = [({i: m for i, m in s['alloc']}, dict(st['attrs']), 0)]
+        for j in range(n):
+            k = 1 + j % 5
+            a, at = random_candidate(tr, st['alloc'], st['attrs'], k, rng)
+            cands.append((a, at, k))
+        fast = []
+        for a, at, _ in cands:
+            add, remove = T.diff(st['alloc'], st['attrs'], a, at)
+            fast.append(w.call('eval', add=add, remove=remove, groups=groups, ehp=True))
+    paths = []
+    for j, (a, at, _) in enumerate(cands):
+        p = os.path.join(cfg['work'], 'fid_%03d.xml' % j)
+        buildxml.save(p, buildxml.write_spec(xml, spec, a, at))
+        paths.append(p)
+    with E.Pool(path, workers, cfg) as pool:
+        full = pool.map([('reload', {'path': p.replace('\\', '/'), 'groups': groups}) for p in paths])
+    rows = []
+    for j, ((a, at, k), f, r) in enumerate(zip(cands, fast, full)):
+        pob_alloc = {i: m for i, m in r['summary']['alloc']}
+        same_tree = pob_alloc == a
+        row = {'case': j, 'swaps': k, 'same_tree': same_tree, 'err': {},
+               'dps': sum(g['CombinedDPS'] for g in f['groups']), 'ehp': f['groups'][0].get('TotalEHP')}
+        for gi, g in enumerate(groups):
+            for fld in FIELDS:
+                fv, rv = f['groups'][gi].get(fld), r['groups'][gi].get(fld)
+                if fv is None and rv is None:
+                    continue
+                if gi > 0 and fld != 'CombinedDPS':
+                    continue
+                row['err']['%s@%d' % (fld, g)] = rel(fv or 0, rv or 0)
+        rows.append(row)
+    return {'groups': groups, 'rows': rows}
+
+
+def accel_check(path, names, per_kind, seed):
+    cfg = E.load_config()
+    xml = buildxml.load(path)
+    st = buildxml.read_spec(xml, buildxml.active(xml, 'Tree', 'activeSpec') or 1)
+    rng = random.Random(seed)
+    out = []
+    with E.Worker(cfg, log_name='fidelity_accel.log') as w:
+        s = w.load(path)
+        groups = dps_groups(s, names)
+        tr = T.Tree(w.call('tree')['nodes'], s['startNode'], s['ascendStartNode'])
+        base_alloc = {i: m for i, m in s['alloc']}
+
+        def total(r):
+            return sum(g['CombinedDPS'] for g in r['groups'])
+
+        kinds = []
+        for pool in (0, 1, 2):
+            rem = [i for i in tr.removable(base_alloc) if base_alloc[i] == pool and not tr.is_global(i)]
+            front = [i for i in tr.frontier(base_alloc, pool) if not (pool and tr.is_global(i))
+                     and not tr.nodes[i].get('attr')]
+            for _ in range(per_kind):
+                if rem:
+                    kinds.append(('remove ws%d' % pool if pool else 'remove shared', [], [rng.choice(rem)]))
+                if front:
+                    kinds.append(('add ws%d' % pool if pool else 'add shared', [[rng.choice(front), pool, None]], []))
+        warm = [random_swap(tr, base_alloc, st['attrs'], p, rng) for p in (0, 1, 2, 0, 2)]
+        for kind, add, remove in kinds:
+            plain = w.call('eval', add=add, remove=remove, groups=groups, ehp=True, reset=True)
+            for flag, acc in ACCEL.items():
+                for order in ('fresh', 'warm'):
+                    if order == 'fresh':
+                        w.call('eval', groups=groups, ehp=True, accel=acc, reset=True)      # builds the reusable env
+                    else:
+                        w.call('eval', groups=groups, ehp=True, accel=acc, reset=True)
+                        for wa in warm:
+                            if wa:
+                                ad, rm = T.diff(base_alloc, st['attrs'], wa[0], wa[1])
+                                w.call('eval', add=ad, remove=rm, groups=groups, ehp=True, accel=acc)
+                    r = w.call('eval', add=add, remove=remove, groups=groups, ehp=True, accel=acc)
+                    out.append({'kind': kind, 'flag': flag, 'order': order,
+                                'dps_err': rel(total(r), total(plain)),
+                                'ehp_err': rel(r['groups'][0]['TotalEHP'], plain['groups'][0]['TotalEHP']),
+                                'ms': r['ms'], 'plain_ms': plain['ms']})
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('build')
+    ap.add_argument('--dps', required=True)
+    ap.add_argument('--n', type=int, default=40)
+    ap.add_argument('--per-kind', type=int, default=4)
+    ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--out')
+    ap.add_argument('--skip', default='', help='reload,accel')
+    a = ap.parse_args()
+    names = [x.strip() for x in a.dps.split(',')]
+    res = {}
+    if 'reload' not in a.skip:
+        res['reload'] = reload_check(a.build, names, a.n, a.seed)
+        rows = res['reload']['rows']
+        keys = sorted({k for r in rows for k in r['err']})
+        print('reload check: %d trees (case 0 = the build itself); trees PoB loaded differently: %d' % (
+            len(rows), sum(1 for r in rows if not r['same_tree'])))
+        d = [r['dps'] for r in rows]
+        e = [r['ehp'] for r in rows]
+        print('  spread: DPS %.0f..%.0f (build %.0f), EHP %.0f..%.0f (build %.0f), distinct DPS values %d' % (
+            min(d), max(d), d[0], min(e), max(e), e[0], len(set(round(x, 3) for x in d))))
+        for k in keys:
+            errs = [r['err'].get(k, 0) for r in rows]
+            print('  %-24s max %.4f%%  mean %.4f%%' % (k, max(errs) * 100, sum(errs) / len(errs) * 100))
+    if 'accel' not in a.skip:
+        res['accel'] = accel_check(a.build, names, a.per_kind, a.seed)
+        agg = {}
+        for r in res['accel']:
+            agg.setdefault((r['flag'], r['order'], r['kind'].split()[1]), []).append(r)
+        print('accel check: largest DPS / EHP error against the plain calculation')
+        for (flag, order, pool), rs in sorted(agg.items()):
+            print('  %-18s %-5s %-6s dps %6.2f%%  ehp %6.2f%%  %.1f ms (plain %.1f)' % (
+                flag, order, pool, max(r['dps_err'] for r in rs) * 100, max(r['ehp_err'] for r in rs) * 100,
+                sum(r['ms'] for r in rs) / len(rs), sum(r['plain_ms'] for r in rs) / len(rs)))
+    if a.out:
+        with open(a.out, 'w', encoding='utf-8') as f:
+            json.dump(res, f, indent=1)
+
+
+if __name__ == '__main__':
+    main()
