@@ -380,21 +380,8 @@ class Tree:
         consecutive inner nodes that are shared main-tree nodes with nothing else hanging on them (two allocated
         neighbours) and are not keystones, sockets or keep. Removing part of a run, with the bridge in, leaves every
         node connected."""
-        prev, q = {u: None}, deque([u])
-        while q and w not in prev:
-            x = q.popleft()
-            for v in self.adj[x]:
-                if v not in prev and v in alloc and (alloc[v] == 0 or self.is_start(v)):
-                    prev[v] = x
-                    q.append(v)
-        if w not in prev:
-            return []
-        path, x = [], prev[w]
-        while x != u:
-            path.append(x)
-            x = prev[x]
         runs, cur = [], []
-        for i in reversed(path):
+        for i in self.shared_path(alloc, u, w)[1:-1]:
             if (alloc[i] == 0 and i in self.main_set and i not in keep and not self.is_global(i)
                     and sum(1 for v in self.adj[i] if v in alloc) == 2):
                 cur.append(i)
@@ -404,6 +391,63 @@ class Tree:
         if cur:
             runs.append(cur)
         return runs
+
+    def shared_path(self, alloc, u, w):
+        """[u, ..., w]: a shortest path between two allocated nodes through allocated shared nodes (and the class
+        start); [] if there is none."""
+        prev, q = {u: None}, deque([u])
+        while q and w not in prev:
+            x = q.popleft()
+            for v in self.adj[x]:
+                if v not in prev and v in alloc and (alloc[v] == 0 or self.is_start(v)):
+                    prev[v] = x
+                    q.append(v)
+        if w not in prev:
+            return []
+        path, x = [], w
+        while x is not None:
+            path.append(x)
+            x = prev[x]
+        return path[::-1]
+
+    def kicks(self, alloc, max_len, keep=()):
+        """[(path, gone)]: changes of route for a restart, which may lose value and break constraints at first (the
+        search grows back from them). For every bridge (bridges) whose cycle has a run (cycle_runs) longer than the
+        bridge, so that it frees points, the bridge goes in and either (1) the longest run goes, or (2) of the
+        contiguous stretches of the tree path between its ends (shared main-tree nodes, not keep, keystones or
+        sockets), the one that frees most points goes, with the branches it alone holds, unless they hold a keep or
+        ascendancy node (ties: the first found). Duplicates dropped."""
+        keep = set(keep)
+        out, seen = [], set()
+        for u, p, w in self.bridges(alloc, max_len):
+            runs = self.cycle_runs(alloc, u, w, keep)
+            if not runs or max(len(r) for r in runs) <= len(p):
+                continue
+            base = dict(alloc)
+            for v in p:
+                base[v] = 0
+            opts = [set(max(runs, key=len))]
+            inner = self.shared_path(alloc, u, w)[1:-1]
+            best = None
+            for i in range(len(inner)):
+                for j in range(i, len(inner)):
+                    x = inner[j]
+                    if alloc[x] != 0 or x not in self.main_set or x in keep or self.is_global(x):
+                        break
+                    seg = set(inner[i:j + 1])
+                    cut = set(self.unreachable({y: m for y, m in base.items() if y not in seg}))
+                    if cut & keep or any(self.is_asc(c) for c in cut):
+                        continue
+                    if best is None or len(seg | cut) > len(best):
+                        best = seg | cut
+            if best:
+                opts.append(best)
+            for gone in opts:
+                k = (frozenset(p), frozenset(gone))
+                if k not in seen:
+                    seen.add(k)
+                    out.append((p, sorted(gone)))
+        return out
 
     def removable_slow(self, alloc, keep=()):
         """removable by brute force: drop each node and search again."""

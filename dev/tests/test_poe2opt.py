@@ -522,6 +522,50 @@ class Bridges(unittest.TestCase):
         self.assertEqual([st.get('bridge') for st in steps], [[3, 4]])
 
 
+#   S1 - a2 - x3 - x4 - x9 - c5 - n6 (notable, value 5, pinned)
+#         |\- d7 - d8 ------/          (d7, d8, x3, x4, x9, c5: no value)
+#         \-- e10 (notable, value 4)
+KICK_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 7, 10], mk='a'), node(3, linked=[2, 4], mk='x'),
+              node(4, linked=[3, 9], mk='x'), node(9, linked=[4, 5], mk='x'), node(5, linked=[9, 6, 8], mk='c'),
+              node(6, 'Notable', [5], mk='n'), node(7, linked=[2, 8], mk='d'), node(8, linked=[7, 5], mk='d'),
+              node(10, 'Notable', [2], mk='e')]
+
+
+class Kicks(unittest.TestCase):
+    def test_kicks(self):
+        t = T.Tree(KICK_NODES, 1)
+        alloc = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}
+        # the bridge d7-d8 frees a point: the run x3 x4 x9 goes (both ways of choosing what goes give the same)
+        self.assertEqual(t.kicks(alloc, 4, keep={6}), [([7, 8], [3, 4, 9])])
+        # a bridge that frees nothing is not a kick
+        self.assertEqual(T.Tree(BRIDGE_NODES, 1).kicks({1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}, 4, keep={6}), [])
+        # x12 between x9 and c5 holds a branch b11: the run stops before it; the second way takes x12 and b11 too
+        nodes = [n for n in KICK_NODES if n['id'] not in (9, 5)] + [
+            node(9, linked=[4, 12], mk='x'), node(12, linked=[9, 5, 11], mk='x'), node(11, linked=[12], mk='b'),
+            node(5, linked=[12, 6, 8], mk='c')]
+        t = T.Tree(nodes, 1)
+        alloc = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 12: 0, 11: 0, 5: 0, 6: 0}
+        self.assertEqual(t.kicks(alloc, 4, keep={6}), [([7, 8], [3, 4, 9]), ([7, 8], [3, 4, 9, 11, 12])])
+        # b11 kept: the second way can only take the run
+        self.assertEqual(t.kicks(alloc, 4, keep={6, 11}), [([7, 8], [3, 4, 9])])
+
+    def run_search(self, **kw):
+        # the shared pool is full; nothing can go but by changing the route, which alone gains nothing (no grow move)
+        t = T.Tree(KICK_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}
+        s = search2.Search2(FakePool(base, {2: 1, 6: 5, 10: 4}), t, base, {}, [], 'sum', 1.0, 10, 4, {'shared': 6},
+                            log=lambda *_: None, restarts=1, pins=({6}, set()), **kw)
+        return s.run()
+
+    def test_off_by_default(self):
+        self.assertEqual(sorted(self.run_search()[0]), [1, 2, 3, 4, 5, 6, 9])
+
+    def test_a_restart_kicks_the_route(self):
+        alloc, _, steps = self.run_search(bridge=True)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6, 7, 8, 10])
+        self.assertEqual([st.get('kick') for st in steps if st['move'] == 'restart'], [True])
+
+
 #   S1 - a2 - b3 (notable)
 #         \- K4 (keystone)
 KEYSTONE_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 4], mk='a'), node(3, 'Notable', [2], mk='b'),

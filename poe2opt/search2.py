@@ -21,7 +21,10 @@ With `bridge`, a shared path may also join two allocated nodes (tree.bridges): t
 that nothing else hangs on (tree.cycle_runs) may then go, so the tree takes another route; the run removed is the one
 that frees most points, up to the path's cost, and loses least by its estimate; refunds pay for the rest. Paths from
 the tree (paths_from) end at an unallocated node and refunds take only nodes nothing needs, so without it the route
-to the pinned nodes never changes.
+to the pinned nodes never changes. A bridge that changes the route usually pays for itself only once the points it
+frees are grown again, so with `bridge` every other restart (the odd ones) is a kick instead of a shake: a bridge
+that frees points goes in and part of the tree path it replaces goes (tree.kicks; one at random), which may lose value
+and miss the constraints; the local search grows back from there, and the result counts only if it meets them.
 A grow move whose estimate misses a constraint (the best `repair_top` of those per pool) gets up to `repairs` repairs:
 the path of up to `repair_len` nodes, from any pool and refunded there, that improves the estimate most; so a node that
 costs mana can come with a node that gives it back.
@@ -639,6 +642,23 @@ class Search2(Search):
         return None
 
     # ---- driver -------------------------------------------------------------------------------------------------
+    def kick(self, alloc, attrs, rng):
+        """A change of route (tree.kicks) at random, new attribute nodes on travel_attr; within the edit budget and the
+        pools, or None. Unlike shake, the result need not meet the constraints."""
+        ks = self.tr.kicks(alloc, self.path_len, self.pinned)
+        if not ks:
+            return None
+        path, gone = rng.choice(ks)
+        a = {i: m for i, m in alloc.items() if i not in gone}
+        at = {i: x for i, x in attrs.items() if i in a}
+        for v in path:
+            a[v] = 0
+            if self.tr.nodes[v].get('attr'):
+                at[v] = self.travel_attr
+        if self.edits(a, at) > self.max_edits or not self.pool_ok(a) or self.tr.unreachable(a):
+            return None
+        return a, at
+
     def refresh_for(self, alloc, attrs, cur, moves):
         """Measure again, at this tree, the values the best estimated moves rely on (their new nodes) and every
         allocated node's removal; the rest stay as they are."""
@@ -707,7 +727,8 @@ class Search2(Search):
             self.rounds['restart'] += 1
             if not self.vns:
                 k = self.rng.randint(*self.shake_size)
-            shaken = self.shake(best[0], best[1], k, self.rng)
+            kicked = self.kick(best[0], best[1], self.rng) if self.bridge_on and r % 2 else None
+            shaken = kicked or self.shake(best[0], best[1], k, self.rng)
             if not shaken:
                 continue
             a0, at0 = shaken
@@ -715,13 +736,16 @@ class Search2(Search):
             self.refresh(a0, at0, c0, full=False)
             trail = []
             got = self.local(a0, at0, c0, trail, r)
-            if self.value(got[2]) > self.value(best[2]) * (1 + 1e-6):
+            if self.value(got[2]) > self.value(best[2]) * (1 + 1e-6) and not (kicked and self.limits.broken(got[2])):
                 best = got
                 info = {'move': 'restart', 'start': r, 'shake': k, 'value': self.value(got[2]),
                         'edits': self.edits(got[0], got[1]), 'steps': trail}
+                if kicked:
+                    info['kick'] = True
                 steps.append(info)
-                self.log('restart %d (%d swaps): %.0f (%+.2f%%) edits %d  [%d evals]' % (
-                    r, k, info['value'], (info['value'] / self.base_value - 1) * 100, info['edits'], self.evals))
+                self.log('restart %d (%s): %.0f (%+.2f%%) edits %d  [%d evals]' % (
+                    r, 'kick' if kicked else '%d swaps' % k, info['value'], (info['value'] / self.base_value - 1) * 100,
+                    info['edits'], self.evals))
                 k = self.shake_size[0]
             elif self.vns:
                 k = min(k + 1, self.vns_max)
