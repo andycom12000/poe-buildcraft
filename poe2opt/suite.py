@@ -27,7 +27,8 @@ seeds):
   ilprp     ilp whose local search may also pay for a shared path by repooling (search2's repool: shared nodes only
             one weapon set needs move into that set), for starts that put such a chain in shared (zero)
   ilpbr     ilprp whose local search may also change the tree's route (search2's bridge: a shared path joining two
-            allocated nodes, the nodes between them on the tree given back)
+            allocated nodes, the nodes between them on the tree given back; every odd restart changes the route
+            instead of shaking, tree.kicks)
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
