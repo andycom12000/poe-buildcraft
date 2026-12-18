@@ -549,12 +549,11 @@ class Kicks(unittest.TestCase):
         # b11 kept: the second way can only take the run
         self.assertEqual(t.kicks(alloc, 4, keep={6, 11}), [([7, 8], [3, 4, 9])])
 
-    def run_search(self, **kw):
+    def run_search(self, nodes=KICK_NODES, values=None, **kw):
         # the shared pool is full; nothing can go but by changing the route, which alone gains nothing (no grow move)
-        t = T.Tree(KICK_NODES, 1)
         base = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}
-        s = search2.Search2(FakePool(base, {2: 1, 6: 5, 10: 4}), t, base, {}, [], 'sum', 1.0, 10, 4, {'shared': 6},
-                            log=lambda *_: None, restarts=1, pins=({6}, set()), **kw)
+        s = search2.Search2(FakePool(base, values or {2: 1, 6: 5, 10: 4}), T.Tree(nodes, 1), base, {}, [], 'sum', 1.0,
+                            10, 4, {'shared': 6}, log=lambda *_: None, restarts=1, pins=({6}, set()), **kw)
         return s.run()
 
     def test_off_by_default(self):
@@ -563,7 +562,17 @@ class Kicks(unittest.TestCase):
     def test_a_restart_kicks_the_route(self):
         alloc, _, steps = self.run_search(bridge=True)
         self.assertEqual(sorted(alloc), [1, 2, 5, 6, 7, 8, 10])
-        self.assertEqual([st.get('kick') for st in steps if st['move'] == 'restart'], [True])
+        self.assertEqual([st.get('kick') for st in steps if st['move'] == 'restart'], [1])
+
+    def test_every_kick_is_tried(self):
+        # a second way round, f13 alone, frees two points, and g15 (value 3) hangs on it; once the route is d7-d8
+        # nothing leads there (the bridge to f13 gains nothing at the time), so only trying both kicks finds it
+        nodes = [n for n in KICK_NODES if n['id'] not in (2, 5)] + [
+            node(2, linked=[1, 3, 7, 10, 13], mk='a'), node(5, linked=[9, 6, 8, 13], mk='c'),
+            node(13, linked=[2, 5, 15], mk='f'), node(15, 'Notable', [13], mk='g')]
+        alloc, _, steps = self.run_search(nodes, {2: 1, 6: 5, 10: 4, 15: 3}, bridge=True)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6, 10, 13, 15])
+        self.assertEqual([st.get('kick') for st in steps if st['move'] == 'restart'], [2])
 
 
 #   S1 - a2 - b3 (notable)
