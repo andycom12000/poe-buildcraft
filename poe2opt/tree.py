@@ -348,6 +348,63 @@ class Tree:
                 out[i] = cut.pop()
         return out
 
+    def bridges(self, alloc, max_len):
+        """[(u, path, w)]: shared paths of unallocated nodes, at most max_len long, from an allocated node u that a
+        shared path may start from to another such node w. Adding one closes a cycle, so nodes on the tree between u
+        and w may go (cycle_runs): the tree takes another route. A path ends at its first node next to an allocated
+        node other than u; it does not pass keystones or nodes the optimizer may not allocate. Each bridge once, from
+        its lower end."""
+        r = self.reach(alloc).get(0, set()) | {i for i in alloc if self.nodes[i].get('type') == 'ClassStart'}
+
+        def ok(v, p=()):
+            return v not in alloc and v not in p and self.addable(v) and self.nodes[v].get('type') != 'Keystone'
+        out, seen = [], set()
+        for u in sorted(r):
+            stack = [[v] for v in sorted(self.adj[u], reverse=True) if ok(v)]
+            while stack:
+                p = stack.pop()
+                others = sorted(w for w in self.adj[p[-1]] if w in alloc and w != u)
+                if others:
+                    for w in others:
+                        k = (frozenset(p), frozenset((u, w)))
+                        if w in r and k not in seen:
+                            seen.add(k)
+                            out.append((u, p, w))
+                    continue
+                if len(p) < max_len:
+                    stack.extend(p + [v] for v in sorted(self.adj[p[-1]], reverse=True) if ok(v, p))
+        return out
+
+    def cycle_runs(self, alloc, u, w, keep=()):
+        """The nodes that may go once a bridge joins u and w: on the tree's shared path between them, the runs of
+        consecutive inner nodes that are shared main-tree nodes with nothing else hanging on them (two allocated
+        neighbours) and are not keystones, sockets or keep. Removing part of a run, with the bridge in, leaves every
+        node connected."""
+        prev, q = {u: None}, deque([u])
+        while q and w not in prev:
+            x = q.popleft()
+            for v in self.adj[x]:
+                if v not in prev and v in alloc and (alloc[v] == 0 or self.is_start(v)):
+                    prev[v] = x
+                    q.append(v)
+        if w not in prev:
+            return []
+        path, x = [], prev[w]
+        while x != u:
+            path.append(x)
+            x = prev[x]
+        runs, cur = [], []
+        for i in reversed(path):
+            if (alloc[i] == 0 and i in self.main_set and i not in keep and not self.is_global(i)
+                    and sum(1 for v in self.adj[i] if v in alloc) == 2):
+                cur.append(i)
+            elif cur:
+                runs.append(cur)
+                cur = []
+        if cur:
+            runs.append(cur)
+        return runs
+
     def removable_slow(self, alloc, keep=()):
         """removable by brute force: drop each node and search again."""
         out = []

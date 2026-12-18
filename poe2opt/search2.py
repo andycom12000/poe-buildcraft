@@ -17,6 +17,11 @@ shared nodes that only one weapon set needs (tree.repoolable: the chain to that 
 it has room, the move that loses least by its estimate first. A node's move to a weapon set is measured like a
 removal (one PoB evaluation per distinct key and set). Repooling alone changes little or nothing (the nodes stay), so
 it is a way to pay for a path, not a move of its own: the shared points it frees are what it is worth.
+With `bridge`, a shared path may also join two allocated nodes (tree.bridges): the nodes on the tree between them
+that nothing else hangs on (tree.cycle_runs) may then go, so the tree takes another route; the run removed is the one
+that frees most points, up to the path's cost, and loses least by its estimate; refunds pay for the rest. Paths from
+the tree (paths_from) end at an unallocated node and refunds take only nodes nothing needs, so without it the route
+to the pinned nodes never changes.
 A grow move whose estimate misses a constraint (the best `repair_top` of those per pool) gets up to `repairs` repairs:
 the path of up to `repair_len` nodes, from any pool and refunded there, that improves the estimate most; so a node that
 costs mana can come with a node that gives it back.
@@ -47,7 +52,8 @@ class Search2(Search):
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
-                 seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None, repool=False):
+                 seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None, repool=False,
+                 bridge=False):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                          pool_limits, log, start, budget_from, keystones, cache, gems, limits, pins)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
@@ -59,6 +65,7 @@ class Search2(Search):
         self.modes = [m for m, k in POOL_KEYS.items() if self.pool_limits.get(k)]
         self.addv, self.remv = {}, {}       # key -> (objective change, con_vector change)
         self.repool_on = repool
+        self.bridge_on = bridge
         self.repv = {}                      # (removal key, weapon set) -> effect of moving the node into that set
         self.node_eff = {}                  # node -> removal effect estimate for nodes added since the last refresh
         self.zero_vec = {k: 0.0 for k in O.con_vector(self.base, kind)}
@@ -429,6 +436,41 @@ class Search2(Search):
                         vec = vadd(vadd(cvec, dvec), rp[3])
                         est.append((self.score(dv + rp[2], vec, cur_value), dv + rp[2], dv, path, pa, dvec, r, rp,
                                     'repool'))
+            if m == 0 and self.bridge_on:
+                for u, path, w in self.tr.bridges(alloc, self.path_len):
+                    pa = {v: self.best_attr(v, m) for v in path if nodes[v].get('attr')}
+                    dv, dvec = self.path_eff(path, m, pa)
+                    need = max(1, len(path) - spare)
+                    best = None
+                    for run in self.tr.cycle_runs(alloc, u, w, self.pinned):
+                        k = min(need, len(run))
+                        for j in range(len(run) - k + 1):
+                            win = run[j:j + k]
+                            sdv, svec = 0.0, self.zero_vec
+                            for i in win:
+                                e = self.rem_eff(i, alloc, attrs)
+                                sdv, svec = sdv + e[0], vadd(svec, e[1])
+                            key = (k, self.score(dv + sdv, vadd(vadd(cvec, dvec), svec), cur_value))
+                            if best is None or key > best[0]:
+                                best = (key, win, sdv, svec)
+                    if best is None:
+                        continue
+                    _, win, sdv, svec = best
+                    extra = max(0, len(path) - spare - len(win))
+                    xdv, xvec = 0.0, self.zero_vec
+                    if extra:
+                        if extra not in plans:
+                            plans[extra] = self.refund(alloc, attrs, m, extra, set(), 0.0, self.zero_vec, cur_value,
+                                                       R0)
+                        if not plans[extra]:
+                            continue
+                        xdv, xvec = plans[extra][2], plans[extra][3]
+                    tot = dv + sdv + xdv
+                    if tot <= 0:
+                        continue
+                    vec = vadd(vadd(vadd(cvec, dvec), svec), xvec)
+                    est.append((self.score(tot, vec, cur_value), tot, dv, path, pa, dvec, extra, (win, sdv, svec),
+                                'bridge'))
             # second pass, for the best estimates and for the best ones held back only by the constraints: the refund
             # planned for the tree with the path, then repairs if the constraints are missed
             pick = sorted(est, key=lambda c: -c[0])[:self.refund_top]
@@ -444,8 +486,22 @@ class Search2(Search):
                 at = dict(attrs)
                 at.update(pa)
                 vec = vadd(cvec, dvec)
-                removed, moved = [], []
-                if how == 'repool':
+                removed, moved, bridged = [], [], []
+                if how == 'bridge':
+                    # the run on the cycle goes; refunds on the tree with the path pay for the rest
+                    win, sdv, svec = pl
+                    for i in win:
+                        del a[i]
+                    dv, vec, removed, bridged = dv + sdv, vadd(vec, svec), list(win), list(win)
+                    if r:
+                        rf = self.refund(a, at, m, r, set(path), dv, vec, cur_value)
+                        if not rf:
+                            continue
+                        a, more, dv, vec = rf
+                        removed += more
+                    if self.tr.unreachable(a):
+                        continue
+                elif how == 'repool':
                     # the repool planned without the path: the path must hang on a node still shared
                     if not self.attached(path, m, pl[0]):
                         continue
@@ -474,6 +530,8 @@ class Search2(Search):
                 info = {'move': 'grow', 'mode': m, 'add': list(path), 'remove': removed}
                 if moved:
                     info['repool'] = moved
+                if bridged:
+                    info['bridge'] = bridged
                 if self.limits.violation(vec) > 0:
                     a, at, fix, fix_rem, dv, vec = self.repair(a, at, set(path), dv, vec, cur_value, allp, cheap,
                                                                helps, tried)
@@ -642,7 +700,8 @@ class Search2(Search):
             steps.append(info)
             self.log('%s: %.0f (%+.2f%%) edits %d  %s  [%d evals]' % (
                 info['move'], info['value'], (info['value'] / self.base_value - 1) * 100, info['edits'],
-                {k: info[k] for k in ('mode', 'add', 'remove', 'repool', 'attr', 'to') if k in info}, self.evals))
+                {k: info[k] for k in ('mode', 'add', 'remove', 'repool', 'bridge', 'attr', 'to') if k in info},
+                self.evals))
         k = self.shake_size[0]
         for r in range(1, self.restarts + 1):
             self.rounds['restart'] += 1

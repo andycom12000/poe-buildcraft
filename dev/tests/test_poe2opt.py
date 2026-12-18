@@ -478,6 +478,50 @@ class Repool(unittest.TestCase):
         self.assertEqual([st.get('repool') for st in steps], [[4]])
 
 
+#   S1 - a2 - x3 - x4 - c5 - n6 (notable, value 5, pinned)
+#         \- d7 - d8 -/          (d7, d8: value 3 each; x3, x4, c5: none)
+BRIDGE_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 7], mk='a'), node(3, linked=[2, 4], mk='x'),
+                node(4, linked=[3, 5], mk='x'), node(5, linked=[4, 6, 8], mk='c'), node(6, 'Notable', [5], mk='n'),
+                node(7, linked=[2, 8], mk='d'), node(8, linked=[7, 5], mk='d')]
+
+
+class Bridges(unittest.TestCase):
+    def test_bridges(self):
+        t = T.Tree(BRIDGE_NODES, 1)
+        alloc = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}
+        # each bridge once, from its lower end
+        self.assertEqual([(u, tuple(p), w) for u, p, w in t.bridges(alloc, 4)], [(2, (7, 8), 5)])
+        self.assertEqual(t.bridges(alloc, 1), [])
+        # a node of a weapon set at the far end: not a shared bridge
+        self.assertEqual(t.bridges({1: 0, 2: 0, 3: 0, 4: 0, 5: 1, 6: 1}, 4), [])
+
+    def test_runs_on_the_cycle(self):
+        t = T.Tree(BRIDGE_NODES, 1)
+        alloc = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}
+        self.assertEqual(t.cycle_runs(alloc, 2, 5), [[3, 4]])
+        self.assertEqual(t.cycle_runs(alloc, 2, 5, keep={3}), [[4]])
+        # a branch on x4: it stays, so x4 does too
+        nodes = BRIDGE_NODES + [node(9, linked=[4])]
+        nodes[3] = node(4, linked=[3, 5, 9], mk='x')
+        self.assertEqual(T.Tree(nodes, 1).cycle_runs({**alloc, 9: 0}, 2, 5), [[3]])
+
+    def run_search(self, **kw):
+        # the shared pool is full and nothing can go: x3, x4 and c5 lead to the pinned n6
+        t = T.Tree(BRIDGE_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}
+        s = search2.Search2(FakePool(base, {2: 1, 6: 5, 7: 3, 8: 3}), t, base, {}, [], 'sum', 1.0, 10, 4,
+                            {'shared': 5}, log=lambda *_: None, restarts=0, pins=({6}, set()), **kw)
+        return s.run()
+
+    def test_off_by_default(self):
+        self.assertEqual(sorted(self.run_search()[0]), [1, 2, 3, 4, 5, 6])
+
+    def test_the_route_changes(self):
+        alloc, _, steps = self.run_search(bridge=True)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6, 7, 8])
+        self.assertEqual([st.get('bridge') for st in steps], [[3, 4]])
+
+
 #   S1 - a2 - b3 (notable)
 #         \- K4 (keystone)
 KEYSTONE_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 4], mk='a'), node(3, 'Notable', [2], mk='b'),

@@ -26,6 +26,8 @@ seeds):
             c2's evaluations), then the gems once
   ilprp     ilp whose local search may also pay for a shared path by repooling (search2's repool: shared nodes only
             one weapon set needs move into that set), for starts that put such a chain in shared (zero)
+  ilpbr     ilprp whose local search may also change the tree's route (search2's bridge: a shared path joining two
+            allocated nodes, the nodes between them on the tree given back)
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
@@ -92,7 +94,12 @@ def run_ilp_repool(ctx, start, seed, a):
     return run_ilp(ctx, start, seed, a, repool=True)
 
 
-METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool}
+def run_ilp_bridge(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True)
+
+
+METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
+           'ilpbr': run_ilp_bridge}
 
 
 def gem_edits(info, changes):
