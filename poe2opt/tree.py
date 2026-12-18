@@ -410,6 +410,16 @@ class Tree:
             x = prev[x]
         return path[::-1]
 
+    def skeleton(self, alloc, attrs, keep):
+        """(alloc, attrs): the tree without every node it can lose one at a time but its start nodes, ascendancy and
+        keep."""
+        sk = dict(alloc)
+        while True:
+            rem = [i for i in self.removable(sk) if i not in keep and not self.is_asc(i) and not self.is_start(i)]
+            if not rem:
+                return sk, {i: x for i, x in attrs.items() if i in sk}
+            del sk[rem[0]]
+
     def kicks(self, alloc, max_len, keep=()):
         """[(path, gone)]: changes of route for a restart, which may lose value and break constraints at first (the
         search grows back from them). For every bridge (bridges) whose cycle has a run (cycle_runs) longer than the

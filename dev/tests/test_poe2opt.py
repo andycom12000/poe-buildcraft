@@ -575,6 +575,56 @@ class Kicks(unittest.TestCase):
         self.assertEqual([st.get('kick') for st in steps if st['move'] == 'restart'], [2])
 
 
+class Strip(unittest.TestCase):
+    def search(self, nodes=SEARCH_NODES, base=None, budget=10, **kw):
+        base = base or {i: 0 for i in range(1, 8)}
+        return search2.Search2(FakePool(base, SEARCH_VALUES), T.Tree(nodes, 1), base, {}, [], 'sum', 1.0, budget, 4,
+                               {'shared': 6}, log=lambda *_: None, pins=({7}, set()), **kw)
+
+    def test_skeleton(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        full = {i: 0 for i in range(1, 8)}
+        self.assertEqual(t.skeleton(full, {}, {7}), ({1: 0, 2: 0, 5: 0, 6: 0, 7: 0}, {}))
+
+    def test_off_by_default(self):
+        s = KickSearch().make(bridge=True, restarts=3)
+        s.run()
+        self.assertNotIn('strip', s.rounds)
+
+    def test_odd_restarts_take_turns(self):
+        s = KickSearch().make(bridge=True, strip=True, restarts=3)
+        s.run()
+        self.assertEqual((s.rounds['kick'], s.rounds['strip']), (1, 1))
+
+    def test_over_the_edit_budget_no_strip(self):
+        # the skeleton drops b3 and c4: two edits
+        self.assertIsNone(self.search(budget=1, strip=True).strip_line({i: 0 for i in range(1, 8)}, {}, 1))
+        self.assertIsNotNone(self.search(budget=2, strip=True).strip_line({i: 0 for i in range(1, 8)}, {}, 1))
+
+    def test_the_line_keeps_its_best(self):
+        # the tree grown back from the skeleton is worse (7) than the one after a shake (8): the line returns that one
+        s = self.search(strip=True)
+        grown = iter([{1: 0, 2: 0, 5: 0, 6: 0, 7: 0}, {i: 0 for i in range(1, 8)}, {1: 0, 2: 0, 3: 0, 5: 0, 6: 0, 7: 0},
+                      {1: 0, 2: 0, 5: 0, 6: 0, 7: 0}])
+        s.shake = lambda alloc, attrs, k, rng: (alloc, attrs)
+
+        def local(alloc, attrs, cur, steps, tag):
+            a = next(grown)
+            steps.append({'move': 'grow'})
+            return a, {}, s.evaluate([(a, {})])[0]
+        s.local = local
+        (alloc, _, cur), trail = s.strip_line({i: 0 for i in range(1, 8)}, {}, 1)
+        self.assertEqual(sorted(alloc), [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(len(trail), 2)
+
+
+class KickSearch:
+    def make(self, **kw):
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}
+        return search2.Search2(FakePool(base, {2: 1, 6: 5, 10: 4}), T.Tree(KICK_NODES, 1), base, {}, [], 'sum', 1.0,
+                               10, 4, {'shared': 6}, log=lambda *_: None, pins=({6}, set()), **kw)
+
+
 #   S1 - a2 - b3 (notable)
 #         \- K4 (keystone)
 KEYSTONE_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 4], mk='a'), node(3, 'Notable', [2], mk='b'),

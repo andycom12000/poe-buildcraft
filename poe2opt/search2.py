@@ -27,6 +27,11 @@ of route at the best tree (tree.kicks: a bridge that frees points goes in, part 
 the local search grows back from the changed tree, which may lose value and miss the constraints at first, with every
 node value measured afresh; the best result that meets them is that restart's. Trying all of them costs a local search
 each (there were 7 on a grown p7 tree), but one picked at random missed the one route that paid.
+With `strip`, odd restarts may strip the best tree instead: back to its skeleton (tree.skeleton: start nodes,
+ascendancy, pinned nodes and the paths joining them) and grown again, bridge moves off (as measured), then
+`strip_shakes` shakes, each from the line's own best: on p7 the tree first grown back was worse than the one stripped
+and only a shake after it gained, so it must not be judged against the best at once. The line's best counts if it
+meets the constraints. With both, the odd restarts take turns: kick, strip, kick ...
 A grow move whose estimate misses a constraint (the best `repair_top` of those per pool) gets up to `repairs` repairs:
 the path of up to `repair_len` nodes, from any pool and refunded there, that improves the estimate most; so a node that
 costs mana can come with a node that gives it back.
@@ -58,7 +63,7 @@ class Search2(Search):
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
                  seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None, repool=False,
-                 bridge=False):
+                 bridge=False, strip=False, strip_shakes=3):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                          pool_limits, log, start, budget_from, keystones, cache, gems, limits, pins)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
@@ -71,6 +76,7 @@ class Search2(Search):
         self.addv, self.remv = {}, {}       # key -> (objective change, con_vector change)
         self.repool_on = repool
         self.bridge_on = bridge
+        self.strip_on, self.strip_shakes = strip, strip_shakes
         self.repv = {}                      # (removal key, weapon set) -> effect of moving the node into that set
         self.node_eff = {}                  # node -> removal effect estimate for nodes added since the last refresh
         self.zero_vec = {k: 0.0 for k in O.con_vector(self.base, kind)}
@@ -663,6 +669,7 @@ class Search2(Search):
         """(the best allowed tree grown back from a change of route, its steps, how many were tried), or None when
         there is no change of route or none grows back to an allowed tree."""
         got, n = None, 0
+        self.rounds['kick'] = self.rounds.get('kick', 0) + 1
         for a0, at0 in self.kicks(alloc, attrs):
             n += 1
             c0 = self.evaluate([(a0, at0)])[0]
@@ -675,6 +682,39 @@ class Search2(Search):
             if not self.limits.broken(res[2]) and (got is None or self.value(res[2]) > self.value(got[0][2])):
                 got = (res, trail)
         return got and got + (n,)
+
+    def strip_line(self, alloc, attrs, r):
+        """(the best allowed tree of a line from the skeleton of this tree, its steps), or None when the skeleton is
+        over the edit budget or the line ends missing a constraint (see the module's note on `strip`)."""
+        a, at = self.tr.skeleton(alloc, attrs, self.pinned)
+        if self.edits(a, at) > self.max_edits:
+            return None
+        self.rounds['strip'] = self.rounds.get('strip', 0) + 1
+        key = lambda res: (not self.limits.broken(res[2]), self.value(res[2]))  # noqa: E731
+        bridge, self.bridge_on = self.bridge_on, False
+        try:
+            c = self.evaluate([(a, at)])[0]
+            self.refresh(a, at, c, full=True)
+            trail = []
+            got = self.local(a, at, c, trail, r)
+            self.log('restart %d strip: %.0f (%+.2f%%)  [%d evals]' % (
+                r, self.value(got[2]), (self.value(got[2]) / self.base_value - 1) * 100, self.evals))
+            for _ in range(self.strip_shakes):
+                shaken = self.shake(got[0], got[1], self.rng.randint(*self.shake_size), self.rng)
+                if not shaken:
+                    continue
+                c0 = self.evaluate([shaken])[0]
+                self.refresh(shaken[0], shaken[1], c0, full=False)
+                more = []
+                res = self.local(shaken[0], shaken[1], c0, more, r)
+                if key(res) > (key(got)[0], key(got)[1] * (1 + 1e-6)):
+                    got = res
+                    trail += more
+                    self.log('restart %d strip, shaken: %.0f (%+.2f%%)  [%d evals]' % (
+                        r, self.value(got[2]), (self.value(got[2]) / self.base_value - 1) * 100, self.evals))
+        finally:
+            self.bridge_on = bridge
+        return None if self.limits.broken(got[2]) else (got, trail)
 
     def refresh_for(self, alloc, attrs, cur, moves):
         """Measure again, at this tree, the values the best estimated moves rely on (their new nodes) and every
@@ -740,13 +780,18 @@ class Search2(Search):
                 {k: info[k] for k in ('mode', 'add', 'remove', 'repool', 'bridge', 'attr', 'to') if k in info},
                 self.evals))
         k = self.shake_size[0]
+        odd = (['kick'] if self.bridge_on else []) + (['strip'] if self.strip_on else [])
         for r in range(1, self.restarts + 1):
             self.rounds['restart'] += 1
             if not self.vns:
                 k = self.rng.randint(*self.shake_size)
-            kicked = self.kick(best[0], best[1], r) if self.bridge_on and r % 2 else None
+            how = odd[(r - 1) // 2 % len(odd)] if odd and r % 2 else None
+            kicked = self.kick(best[0], best[1], r) if how == 'kick' else None
+            stripped = self.strip_line(best[0], best[1], r) if how == 'strip' else None
             if kicked:
                 got, trail, _ = kicked
+            elif stripped:
+                got, trail = stripped
             else:
                 shaken = self.shake(best[0], best[1], k, self.rng)
                 if not shaken:
@@ -762,8 +807,10 @@ class Search2(Search):
                         'edits': self.edits(got[0], got[1]), 'steps': trail}
                 if kicked:
                     info['kick'] = kicked[2]
+                if stripped:
+                    info['strip'] = True
                 steps.append(info)
-                how = 'best of %d kicks' % kicked[2] if kicked else '%d swaps' % k
+                how = 'best of %d kicks' % kicked[2] if kicked else 'strip' if stripped else '%d swaps' % k
                 self.log('restart %d (%s): %.0f (%+.2f%%) edits %d  [%d evals]' % (
                     r, how, info['value'], (info['value'] / self.base_value - 1) * 100, info['edits'], self.evals))
                 k = self.shake_size[0]
