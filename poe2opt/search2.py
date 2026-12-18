@@ -12,6 +12,11 @@ down by `penalty` x the current value per unit of violation:
          pool: twigs (a leaf and the chain of two-link nodes behind it), cheapest per point first, so a notable and
          its travel nodes can go together; a path of one node is a swap;
   attr   another attribute on an allocated attribute node.
+With `repool`, a shared path the shared pool has no room for may also be paid for by repooling instead of refunds:
+shared nodes that only one weapon set needs (tree.repoolable: the chain to that set's nodes) move into that set while
+it has room, the move that loses least by its estimate first. A node's move to a weapon set is measured like a
+removal (one PoB evaluation per distinct key and set). Repooling alone changes little or nothing (the nodes stay), so
+it is a way to pay for a path, not a move of its own: the shared points it frees are what it is worth.
 A grow move whose estimate misses a constraint (the best `repair_top` of those per pool) gets up to `repairs` repairs:
 the path of up to `repair_len` nodes, from any pool and refunded there, that improves the estimate most; so a node that
 costs mana can come with a node that gives it back.
@@ -42,7 +47,7 @@ class Search2(Search):
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
-                 seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None):
+                 seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None, repool=False):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                          pool_limits, log, start, budget_from, keystones, cache, gems, limits, pins)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
@@ -53,6 +58,8 @@ class Search2(Search):
         self.rng = random.Random(seed)
         self.modes = [m for m, k in POOL_KEYS.items() if self.pool_limits.get(k)]
         self.addv, self.remv = {}, {}       # key -> (objective change, con_vector change)
+        self.repool_on = repool
+        self.repv = {}                      # (removal key, weapon set) -> effect of moving the node into that set
         self.node_eff = {}                  # node -> removal effect estimate for nodes added since the last refresh
         self.zero_vec = {k: 0.0 for k in O.con_vector(self.base, kind)}
         self.rounds = {'refresh': 0, 'grow': 0, 'restart': 0}
@@ -85,7 +92,7 @@ class Search2(Search):
     def refresh(self, alloc, attrs, cur, full):
         """Node values at this tree: all of them (full) or only keys not known yet."""
         if full:
-            self.addv, self.remv, self.node_eff = {}, {}, {}
+            self.addv, self.remv, self.node_eff, self.repv = {}, {}, {}, {}
             self.rounds['refresh'] += 1
         cv, cvec = self.value(cur), O.con_vector(cur, self.kind)
         states, keys = [], []
@@ -115,9 +122,20 @@ class Search2(Search):
             del a[i]
             states.append((a, {j: x for j, x in attrs.items() if j in a}))
             keys.append(('rem', k))
+        if self.repool_on:
+            seen_rep = set(self.repv)
+            for i, k in sorted(self.tr.repoolable(alloc, self.pinned).items()):
+                rk = self.rep_key(i, alloc, attrs, k)
+                if rk in seen_rep:
+                    continue
+                seen_rep.add(rk)
+                a = dict(alloc)
+                a[i] = k
+                states.append((a, attrs))
+                keys.append(('rep', rk))
+        dicts = {'add': self.addv, 'rem': self.remv, 'rep': self.repv}
         for (kind, k), r in zip(keys, self.evaluate(states)):
-            eff = (self.value(r) - cv, vadd(O.con_vector(r, self.kind), cvec, -1))
-            (self.addv if kind == 'add' else self.remv)[k] = eff
+            dicts[kind][k] = (self.value(r) - cv, vadd(O.con_vector(r, self.kind), cvec, -1))
 
     def add_eff(self, i, mode, attr=None):
         return self.addv.get(self.add_key(i, mode, attr), (0.0, self.zero_vec))
@@ -126,6 +144,17 @@ class Search2(Search):
         if i in self.node_eff:
             return self.node_eff[i]
         return self.remv.get(self.rem_key(i, alloc, attrs), (0.0, self.zero_vec))
+
+    def rep_key(self, i, alloc, attrs, k):
+        return (self.rem_key(i, alloc, attrs), k)
+
+    def rep_eff(self, i, k, alloc, attrs):
+        """Moving shared node i into weapon set k: measured (repv), or else its removal plus its add in that set."""
+        e = self.repv.get(self.rep_key(i, alloc, attrs, k))
+        if e is not None:
+            return e
+        er, ea = self.rem_eff(i, alloc, attrs), self.add_eff(i, k, attrs.get(i))
+        return er[0] + ea[0], vadd(er[1], ea[1])
 
     def best_attr(self, i, mode):
         return max(self.options(i), key=lambda o: (self.add_eff(i, mode, o)[0], o == self.travel_attr))
@@ -214,6 +243,36 @@ class Search2(Search):
         if tr.unreachable(a):
             return None
         return a, removed, dv, vec
+
+    def repool(self, alloc, attrs, r, keep, dv, vec, cur_value):
+        """(alloc, moved, objective change, con_vector) after freeing r shared points by moving shared nodes that only
+        one weapon set needs into that set while it has room (tree.repoolable), each step the one whose estimate loses
+        least (ties: the lower node id); None if r points cannot be freed so. dv, vec: the estimate so far."""
+        tr = self.tr
+        a = dict(alloc)
+        counts = tr.counts(a)
+        room = {k: self.pool_limits.get(POOL_KEYS[k], 0) - counts[POOL_KEYS[k]] for k in (1, 2, 3)}
+        keep = set(keep) | self.pinned
+        moved = []
+        while r > 0:
+            here = self.score(dv, vec, cur_value)
+            best = None
+            for i, k in sorted(tr.repoolable(a, keep).items()):
+                if room[k] <= 0:
+                    continue
+                e = self.rep_eff(i, k, a, attrs)
+                loss = here - self.score(dv + e[0], vadd(vec, e[1]), cur_value)
+                if best is None or loss < best[0]:
+                    best = (loss, i, k, e)
+            if best is None:
+                return None
+            _, i, k, e = best
+            a[i] = k
+            room[k] -= 1
+            dv, vec = dv + e[0], vadd(vec, e[1])
+            moved.append(i)
+            r -= 1
+        return a, moved, dv, vec
 
     def attached(self, path, mode, alloc, gone=()):
         """Whether a path of this mode, from paths_from on alloc, still hangs on alloc once the nodes `gone` are
@@ -348,6 +407,7 @@ class Search2(Search):
             spare = self.pool_limits[POOL_KEYS[m]] - counts[POOL_KEYS[m]]
             # first pass: every gaining path with the refund planned on the tree without it (cheap, shared)
             plans = {}
+            rplans = {}     # with repool: the shared points freed by moving nodes into a weapon set instead
             est = []
             for j, (m_, path, pa, dv, dvec) in enumerate(allp):
                 if m_ != m or (dv <= 0 and j not in mending):
@@ -357,27 +417,45 @@ class Search2(Search):
                     plans[r] = self.refund(alloc, attrs, m, r, set(), 0.0, self.zero_vec, cur_value, R0) if r else (
                         alloc, [], 0.0, self.zero_vec)
                 pl = plans[r]
-                if not pl:
-                    continue
-                vec = vadd(vadd(cvec, dvec), pl[3])
-                est.append((self.score(dv + pl[2], vec, cur_value), dv + pl[2], dv, path, pa, dvec, r, pl))
+                if pl:
+                    vec = vadd(vadd(cvec, dvec), pl[3])
+                    est.append((self.score(dv + pl[2], vec, cur_value), dv + pl[2], dv, path, pa, dvec, r, pl,
+                                'refund'))
+                if r and m == 0 and self.repool_on:
+                    if r not in rplans:
+                        rplans[r] = self.repool(alloc, attrs, r, set(), 0.0, self.zero_vec, cur_value)
+                    rp = rplans[r]
+                    if rp:
+                        vec = vadd(vadd(cvec, dvec), rp[3])
+                        est.append((self.score(dv + rp[2], vec, cur_value), dv + rp[2], dv, path, pa, dvec, r, rp,
+                                    'repool'))
             # second pass, for the best estimates and for the best ones held back only by the constraints: the refund
             # planned for the tree with the path, then repairs if the constraints are missed
             pick = sorted(est, key=lambda c: -c[0])[:self.refund_top]
             held = sorted((c for c in est if c[0] < c[1] - 1e-9), key=lambda c: -c[1])[:self.repair_top]
             seen = set()
-            for _, _, dv, path, pa, dvec, r, pl in pick + held:
-                if tuple(path) in seen:
+            for _, _, dv, path, pa, dvec, r, pl, how in pick + held:
+                if (tuple(path), how) in seen:
                     continue
-                seen.add(tuple(path))
+                seen.add((tuple(path), how))
                 a = dict(alloc)
                 for v in path:
                     a[v] = m
                 at = dict(attrs)
                 at.update(pa)
                 vec = vadd(cvec, dvec)
-                removed = []
-                if r:
+                removed, moved = [], []
+                if how == 'repool':
+                    # the repool planned without the path: the path must hang on a node still shared
+                    if not self.attached(path, m, pl[0]):
+                        continue
+                    a = dict(pl[0])
+                    for v in path:
+                        a[v] = m
+                    if self.tr.unreachable(a):
+                        continue
+                    moved, dv, vec = list(pl[1]), dv + pl[2], vadd(vec, pl[3])
+                elif r:
                     # the refund planned without the path, if the path does not hang on it and the constraints
                     # stay met (otherwise the refund should favour nodes that give back what the path costs)
                     gone = set(pl[1])
@@ -394,6 +472,8 @@ class Search2(Search):
                         a, removed, dv, vec = rf
                 at = {i: x for i, x in at.items() if i in a}
                 info = {'move': 'grow', 'mode': m, 'add': list(path), 'remove': removed}
+                if moved:
+                    info['repool'] = moved
                 if self.limits.violation(vec) > 0:
                     a, at, fix, fix_rem, dv, vec = self.repair(a, at, set(path), dv, vec, cur_value, allp, cheap,
                                                                helps, tried)
@@ -513,6 +593,7 @@ class Search2(Search):
         for k in drop_add:
             self.addv.pop(k, None)
         self.remv = {}
+        self.repv = {}
         self.node_eff = {}
         self.rounds['refresh'] += 1
         self.refresh(alloc, attrs, cur, full=False)
@@ -561,7 +642,7 @@ class Search2(Search):
             steps.append(info)
             self.log('%s: %.0f (%+.2f%%) edits %d  %s  [%d evals]' % (
                 info['move'], info['value'], (info['value'] / self.base_value - 1) * 100, info['edits'],
-                {k: info[k] for k in ('mode', 'add', 'remove', 'attr', 'to') if k in info}, self.evals))
+                {k: info[k] for k in ('mode', 'add', 'remove', 'repool', 'attr', 'to') if k in info}, self.evals))
         k = self.shake_size[0]
         for r in range(1, self.restarts + 1):
             self.rounds['restart'] += 1

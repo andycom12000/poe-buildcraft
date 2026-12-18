@@ -88,6 +88,24 @@ class TreeRules(unittest.TestCase):
     def test_removable(self):
         self.assertEqual(sorted(tr().removable({1: 0, 2: 0, 3: 0, 4: 0, 5: 0})), [4, 5])
 
+    def test_repoolable(self):
+        t = tr()
+        # b3 leads only to c4 of weapon set 1; a2 also to the shared b3
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 1}), {3: 1})
+        # once b3 has moved, a2 leads only to weapon set 1
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 1, 4: 1}), {2: 1})
+        # a shared node behind it, nodes of two sets behind it, kept, or a leaf: none
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 1, 7: 0}), {})
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 1, 7: 2}), {})
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 1}, keep={3}), {})
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 0}), {})
+        # a keystone stays shared even when only a weapon set's node is behind it
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 5: 0, 6: 0, 8: 1}), {})
+        # moving what it names leaves every node reachable
+        for alloc in ({1: 0, 2: 0, 3: 0, 4: 1}, {1: 0, 2: 0, 3: 1, 4: 1}):
+            for i, k in t.repoolable(alloc).items():
+                self.assertEqual(t.unreachable({**alloc, i: k}), [])
+
     def test_removable_matches_brute_force_on_graphs_with_cycles(self):
         import random
         rng = random.Random(7)
@@ -431,6 +449,33 @@ class Searches(unittest.TestCase):
         s, (alloc, _, _) = self.run_search(search2.Search2, start=start, budget_from=start)
         self.assertEqual(sorted(alloc), [1, 2, 5, 6])
         self.assertEqual(s.edits(alloc, {}), 0)
+
+
+#   S1 - a2 - t3 - t4 - p5 (notable of weapon set 1, no value: a pin)
+#         \- n6 (notable, value 5, shared only: marked as a socket)
+REPOOL_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 6], mk='a'), node(3, linked=[2, 4], mk='t'),
+                node(4, linked=[3, 5], mk='t'), node(5, 'Notable', [4], mk='p'),
+                node(6, 'Notable', [2], mk='n', socket=True)]
+
+
+class Repool(unittest.TestCase):
+    def run_search(self, **kw):
+        # the shared pool is full (a2, t3, t4) and nothing in it can go: t3 and t4 lead to the pin
+        t = T.Tree(REPOOL_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 5: 1}
+        s = search2.Search2(FakePool(base, {2: 1, 6: 5}), t, base, {}, [], 'sum', 1.0, 10, 4,
+                            {'shared': 3, 'ws1': 3}, log=lambda *_: None, restarts=0, **kw)
+        return s, s.run()
+
+    def test_off_by_default(self):
+        s, (alloc, _, _) = self.run_search()
+        self.assertEqual(alloc, {1: 0, 2: 0, 3: 0, 4: 0, 5: 1})
+        self.assertEqual(s.repv, {})
+
+    def test_a_chain_to_a_weapon_set_pays_for_a_shared_path(self):
+        s, (alloc, _, steps) = self.run_search(repool=True)
+        self.assertEqual(alloc, {1: 0, 2: 0, 3: 0, 4: 1, 5: 1, 6: 0})
+        self.assertEqual([st.get('repool') for st in steps], [[4]])
 
 
 #   S1 - a2 - b3 (notable)

@@ -330,6 +330,24 @@ class Tree:
                             cuts.add(p)
         return cuts, set(disc)
 
+    def repoolable(self, alloc, keep=()):
+        """{node: weapon set} for the shared main-tree nodes that only one weapon set needs: removing the node cuts off
+        some nodes, all of that one set, so the node may move to that set and every node still reaches its start (a
+        weapon set's nodes path through shared nodes and their own). A leaf cuts off nothing and is not one; keystones
+        and sockets (shared only), start nodes and keep are not either. A chain to a weapon set's nodes moves from its
+        far end: once a node has moved, the one before it may qualify."""
+        out = {}
+        main = self.main_set
+        for i, m in alloc.items():
+            if m != 0 or i not in main or i in keep or self.is_global(i):
+                continue
+            rest = dict(alloc)
+            del rest[i]
+            cut = {alloc[j] for j in self.unreachable(rest) if j in main}
+            if len(cut) == 1 and 0 not in cut:
+                out[i] = cut.pop()
+        return out
+
     def removable_slow(self, alloc, keep=()):
         """removable by brute force: drop each node and search again."""
         out = []

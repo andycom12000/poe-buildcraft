@@ -24,6 +24,8 @@ seeds):
             best file has them too: then every output field must match on reload, and the constraints must hold there
   seq       c2's control: the tree search once with more restarts (--seq-restarts, default 3 x --restarts, to match
             c2's evaluations), then the gems once
+  ilprp     ilp whose local search may also pay for a shared path by repooling (search2's repool: shared nodes only
+            one weapon set needs move into that set), for starts that put such a chain in shared (zero)
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
@@ -76,17 +78,21 @@ def run_seq(ctx, start, seed, a):
     return s, alloc, attrs
 
 
-def run_ilp(ctx, start, seed, a):
+def run_ilp(ctx, start, seed, a, **kw):
     import plan
     s = plan.Plan(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
                   ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
                   budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.restarts, shake=shake_for(ctx['budget']),
-                  seed=seed, cache={}, step=a.plan_step, radius=a.plan_radius, solutions=a.plan_solutions)
+                  seed=seed, cache={}, step=a.plan_step, radius=a.plan_radius, solutions=a.plan_solutions, **kw)
     alloc, attrs, _ = s.run()
     return s, alloc, attrs
 
 
-METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp}
+def run_ilp_repool(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True)
+
+
+METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool}
 
 
 def gem_edits(info, changes):
