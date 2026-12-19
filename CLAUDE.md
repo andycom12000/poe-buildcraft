@@ -28,6 +28,7 @@
 
 `.claude/settings.json` 註冊了 `dev/hooks/claude_guard.py`，擋下：
 - 寫進、複製進 PoB 的 Builds 資料夾（給使用者的檔案走 `poe2opt/deliver.py`）、整份讀任何 `Settings.xml`；
+- 讀使用者自己角色的檔（`.buildcraft/local.json` 的 `character_files`：遊戲同步進來的 PoB 檔、PoB 存下的 API 回應）：角色的工作從角色自己的專案（`character_project`）開 session，那裡有它的快照、量測複本和檢查；要拿來當測資，從那裡的快照複製到 `.buildcraft/research/fixtures/`；
 - 沒加標籤的 `git stash`、`git stash pop`；主 checkout 裡的 `git add -A`、`git commit -a` 這類會帶走別人改動的指令。
 
 它只在從有這個檔案的 checkout 開的 session 生效，而且指令是用文字比對的。被擋時照它說的另一種做法做，不要繞過。
