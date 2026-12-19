@@ -1276,6 +1276,30 @@ class PlanSolve(unittest.TestCase):
         self.assertEqual(s.evals, evals)
         self.assertEqual((s.plan_log[-1]['solves'], s.plan_log[-1]['memo']), (0, True))
 
+    def test_early_takes_a_plan_pob_allows_and_finds_better(self):
+        # the solver is scipy's, asked as highs would ask at the end of the root node
+        asked, real = [], plan.solve
+
+        def solve(model, seconds=30.0, solver='scipy', early=None):
+            x, status = real(model, seconds, 'scipy')
+            if early is None or x is None:
+                return x, status
+            asked.append(early(x))
+            return x, 'early' if asked[-1] else status
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        plan.solve = solve
+        try:
+            s = plan.Plan(FakePool(base, PLAN_VALUES), t, base, {}, [], 'sum', 1.0, 10, 1, {'shared': 3},
+                          log=lambda *_: None, restarts=0, radius=3, step=2, lazy=True, early=True)
+            alloc, _, _ = s.run()
+        finally:
+            plan.solve = real
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6])
+        self.assertEqual(asked[0], True)
+        self.assertEqual(asked[-1], False)          # at the end nothing better is left
+        self.assertEqual([p['early'] for p in s.plan_log], [1, 0])
+
 
 if __name__ == '__main__':
     unittest.main()

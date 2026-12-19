@@ -38,6 +38,10 @@ improvement), then the local search again. Restarts as search2's.
 A planning step depends on the tree alone: every value it uses is measured again there. With `memo`, a step at a tree
 already planned at (kicks and shakes often end on the same tree) gives the same answer and the same node values
 without measuring or solving again.
+With `early` (with lazy and the highs solver, at a tree that meets the constraints), each solve asks PoB about the root
+node's best solution once the root is done, and stops there when PoB allows it and it is better than the tree: the
+solver had usually found the best plan at the root (27 of 30 p8 models) and spent the rest proving it (p6: 2 s to
+find, 17 s to prove). A plan PoB does not take costs the solve as before.
 
 usage (stages 1 and 2 of the roadmap: how much the linear model thinks is left, what PoB says of its plans, and one
 planning step against search2's local search from the same tree):
@@ -441,13 +445,17 @@ def rel_gap(model):
     return GAP / max(abs(model.const), 1.0)
 
 
-def solve(model, seconds=30.0, solver='scipy'):
+def solve(model, seconds=30.0, solver='scipy', early=None):
     """(x, status) of the best solution HiGHS finds within GAP or the time limit; x None when there is none. The time
     limit is only a guard: a solve it stops depends on the machine's speed. solver: 'scipy' (scipy's milp and the
     HiGHS it bundles) or 'highs' (the highspy package: a newer HiGHS, measured 1.7 times as fast on plan models from
-    p8, same optimum; where several solutions are equally good it may return another one)."""
+    p8, same optimum; where several solutions are equally good it may return another one). early (highs only): when
+    the root node is done, early(x) is asked about the best solution so far; when it says yes the solve stops there
+    and x is that solution (status 'early')."""
     if solver == 'highs':
-        return solve_highs(model, seconds)
+        return solve_highs(model, seconds, early)
+    if early is not None:
+        raise ValueError('early needs the highs solver')
     if solver != 'scipy':
         raise ValueError('unknown solver %r' % solver)
     import numpy as np
@@ -473,8 +481,9 @@ def solve(model, seconds=30.0, solver='scipy'):
     return [float(v) for v in res.x], res.status
 
 
-def solve_highs(model, seconds=30.0):
-    """solve() through highspy, with the same options."""
+def solve_highs(model, seconds=30.0, early=None):
+    """solve() through highspy, with the same options. early: see solve(). HiGHS calls the callbacks at the same
+    points of its search every time, so a stop is not a matter of timing."""
     import highspy
     import numpy as np
     from scipy.sparse import coo_array
@@ -501,7 +510,24 @@ def solve_highs(model, seconds=30.0):
                  ('presolve', 'on' if PRESOLVE else 'off')):
         h.setOptionValue(k, v)
     h.passModel(lp)
+    if early is not None:
+        seen = {'x': None, 'asked': False, 'stop': False}
+
+        def improving(e):
+            seen['x'] = [float(v) for v in e.data_out.mip_solution]
+
+        def interrupt(e):
+            # the first call past the root node: ask once about the root's best solution
+            if not seen['asked'] and seen['x'] is not None and e.data_out.mip_node_count >= 1:
+                seen['asked'] = True
+                seen['stop'] = bool(early(seen['x']))
+            if seen['stop']:
+                e.interrupt = True
+        h.cbMipImprovingSolution.subscribe(improving)
+        h.cbMipInterrupt.subscribe(interrupt)
     h.run()
+    if early is not None and seen['stop']:
+        return seen['x'], 'early'
     status = h.getModelStatus()
     if h.getInfo().primal_solution_status != 2:        # kSolutionStatusFeasible
         return None, status
@@ -525,11 +551,15 @@ def decode(meta, alloc, attrs, x):
     return a, at
 
 
-def solve_connected(tr, model, meta, seconds=30.0, rounds=60, solver='scipy'):
+def solve_connected(tr, model, meta, seconds=30.0, rounds=60, solver='scipy', early=None):
     """solve(), adding connect_cuts for every cut-off group of the solution until it has none: (x, solves), x None
-    when no solution is found (or the rounds run out)."""
+    when no solution is found (or the rounds run out). early: see solve(); it is asked only about connected
+    solutions."""
+    ask = None
+    if early is not None:
+        ask = lambda x: not islands(tr, meta, x) and early(x)  # noqa: E731
     for n in range(1, rounds + 1):
-        x, _ = solve(model, seconds, solver)
+        x, _ = solve(model, seconds, solver, ask)
         if x is None:
             return None, n
         cut = islands(tr, meta, x)
@@ -546,14 +576,15 @@ def differ(n):
     return max(2, n // 4) if n > 1 else 1
 
 
-def plans(tr, model, meta, k, seconds=30.0, solver='scipy'):
+def plans(tr, model, meta, k, seconds=30.0, solver='scipy', early=None):
     """Up to k connected solutions, each followed by a cut that the next ones differ from it in differ(n) of its n
-    changed nodes: [(predicted log change, x)], best first. Stops early when the best solution left changes nothing.
-    The cuts are added to the model; meta['solves'] counts the solver calls."""
+    changed nodes: [(predicted log change, x)], best first (a solution early took may not be the best left). Stops
+    early when the best solution left changes nothing. The cuts are added to the model; meta['solves'] counts the
+    solver calls."""
     out = []
     meta.setdefault('solves', 0)
     for _ in range(k):
-        x, n = solve_connected(tr, model, meta, seconds, solver=solver)
+        x, n = solve_connected(tr, model, meta, seconds, solver=solver, early=early)
         meta['solves'] += n
         if x is None:
             break
@@ -604,12 +635,13 @@ def tighten(model, meta, results):
 class Plan(search2.Search2):
     """search2 with a planning step when the local search is stuck (module docstring)."""
     def __init__(self, *args, step=10, radius=10, solutions=4, solve_seconds=30.0, plan_penalty=2.0, plan_repairs=2,
-                 solver='scipy', reach=False, lazy=False, memo=False, **kw):
+                 solver='scipy', reach=False, lazy=False, memo=False, early=False, **kw):
         super().__init__(*args, **kw)
         self.step, self.radius, self.solutions = step, radius, solutions
         self.solve_seconds, self.plan_penalty, self.plan_repairs = solve_seconds, plan_penalty, plan_repairs
         self.solver, self.reach, self.lazy = solver, reach, lazy
         self.memo, self.memo_steps = memo, {}   # with memo: (tree key, step) -> (answer, node values, plan_log entry)
+        self.early = early
         self.plan_log = []          # per planning step: plans, PoB's verdicts, solver seconds, evaluations
         self.timing.setdefault('solver', 0.0)
 
@@ -666,12 +698,12 @@ class Plan(search2.Search2):
                           budget=(self.budget_alloc, self.budget_attrs, self.max_edits), penalty=self.plan_penalty,
                           reach=self.reach)
 
-    def solutions_of(self, model, meta, alloc, attrs, cv, k=None):
+    def solutions_of(self, model, meta, alloc, attrs, cv, k=None, early=None):
         """[(predicted value, alloc, attrs, info, x)] of the model's next solutions, best first (by the model's
         objective, which marks down missed constraints; the predicted value leaves that out); no PoB evaluation. The
         solver's time goes to timing['solver']."""
         t = time.time()
-        sols = plans(self.tr, model, meta, k or self.solutions, self.solve_seconds, solver=self.solver)
+        sols = plans(self.tr, model, meta, k or self.solutions, self.solve_seconds, solver=self.solver, early=early)
         self.clock('solver', t)
         out = []
         slack = [r[4] for r in meta['con_rows'] if r[4] is not None]
@@ -725,13 +757,25 @@ class Plan(search2.Search2):
         model, meta = self.model(alloc, attrs, cur, step)
         self.clock('solver', t)
         meta['solves'] = 0
+        stops = []
+
+        def early(x):
+            """With early: whether PoB takes the root node's best solution (allowed and better)."""
+            a, at = decode(meta, alloc, attrs, x)
+            if self.plan_bad(a, at):
+                return False
+            res = self.evaluate([(a, at)])[0]
+            took = not self.limits.broken(res) and self.value(res) > cv * (1 + 1e-6)
+            stops.extend([1] if took else [])
+            return took
         best, closer, rounds = None, None, []
         for rnd in range(1 + self.plan_repairs):
             rec, missed, top_missed, n_plans, checked, bad = [], [], None, 0, 0, []
             left = self.solutions
             while left > 0:
                 # lazy: one plan at a time, until PoB allows one (the next ones are predicted no better)
-                cands = self.solutions_of(model, meta, alloc, attrs, cv, k=1 if self.lazy else left)
+                cands = self.solutions_of(model, meta, alloc, attrs, cv, k=1 if self.lazy else left,
+                                          early=early if self.early and self.lazy and ok else None)
                 if not cands:
                     break
                 left -= len(cands)
@@ -767,7 +811,8 @@ class Plan(search2.Search2):
         if best is None and closer is not None:
             best = closer[1]
         self.plan_log.append({'value': cv, 'step': step or self.step, 'rounds': rounds, 'solves': meta['solves'],
-                              'best': best[0] if best else None, 'evals': self.evals - e0})
+                              'best': best[0] if best else None, 'evals': self.evals - e0,
+                              **({'early': len(stops)} if self.early else {})})
         if key is not None:
             self.memo_steps[key] = (copy.deepcopy(best), tuple(dict(d) for d in (self.addv, self.remv, self.node_eff,
                                                                                 self.repv)), self.plan_log[-1])
