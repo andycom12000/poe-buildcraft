@@ -919,6 +919,9 @@ class Compare(unittest.TestCase):
         self.assertEqual(lines[3], '  fast vs slow: mean gain +0.00 points; tasks slow higher 1, fast higher 1, '
                                    'same 1; evaluations 0.30x, seconds 0.30x')
         self.assertEqual(compare.overall([b]), [])
+        c = {'runs': [run('p6/zero', 'other', 1, 0, 100)]}
+        self.assertEqual(compare.overall([a, b, c]), [])  # other ran one task: nothing left to pool
+        self.assertEqual(compare.overall([a, b, c], {'slow', 'fast'})[0], 'all tasks: 3 (3 runs each)')
 
 
 class Deliver(unittest.TestCase):
