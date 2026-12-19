@@ -6,10 +6,10 @@
 
 ## 架起來
 
-要架之前先問使用者。架法：把和使用者的 PoB2 同版本的官方 release zip 解到一個新資料夾，加上下面說的兩個檔。不複製使用者的 PoB2 資料夾：portable 版的 `Settings.xml`（含登入）和 `Builds` 都在裡面。也不直接跑那個資料夾：PoB2 會自動更新，版本會跟著變。
+要架之前先問使用者；已經架好、使用者用過的，直接用，不用再問。架法：把和使用者的 PoB2 同版本的官方 release zip 解到一個新資料夾，加上下面說的兩個檔。不複製使用者的 PoB2 資料夾：portable 版的 `Settings.xml`（含登入）和 `Builds` 都在裡面。也不直接跑那個資料夾：PoB2 會自動更新，版本會跟著變。
 
 - **缺的檔。** release 的 zip 沒有 `HeadlessWrapper.lua` 和 `_SimpleGraphic.def.lua`，從 PoB2 github 同一個 tag 拿。實測走的就是 release 加這兩個檔；release 的 `manifest.xml` 有 branch 和 platform，所以 `devMode` 是 false。git checkout 的結構和 PoE1 的 PoB 一樣是 `src/` 加 `runtime/`，沒跑過，它會進 `Launch.lua` 的 dev mode。
-- **直接用 portable 的檔跑。** 工作目錄是安裝根目錄，`LUA_PATH=lua/?.lua;lua/?/init.lua;;`，`LUA_CPATH=?.dll;;`。實測用的是 PoE1 引擎那一套 LuaJIT 2.1。
+- **用 release 的檔跑。** 不用 git checkout。工作目錄是新資料夾的根目錄，`LUA_PATH=lua/?.lua;lua/?/init.lua;;`，`LUA_CPATH=?.dll;;`。實測用的是 PoE1 引擎那一套 LuaJIT 2.1。
 - **第一行的 `#@`。** 和 PoE1 一樣：用一個先在檔案開頭加 `--` 再載入的 runfile，並讓 `dofile = runfile`。
 - **build 碼。** `Inflate`、`Deflate` 是回傳空字串的 stub。讀 build 碼要用 FFI 接 exe 旁邊的 `zlib1.dll`，作法和 PoE1 的 `tools/lua/bc_headless.lua` 一樣。用這個 FFI 的 `Deflate` 壓出 build 碼再讀回來，數字完全一樣；GUI 或 pobb.in 匯出的碼沒讀過。
 - **寫檔。** headless 的 `userPath` 是 `/`（磁碟根目錄）。實測沒有寫任何東西進去，也沒有寫進複本；存檔和存設定的路徑沒測過。
@@ -32,11 +32,11 @@
 2. **複本。** 把角色檔複製到 scratchpad。完成條件：之後每一步都只改複本。
 3. **勾選型任務。** 照 `poe_api_response.json` 的 `passives.hashes`，刪掉做完的任務那幾行 `boolean="false"`（hash 對照在下一節）。完成條件：勾選型的 9 個 hash 都對過。
 4. **選項型任務。** 被清掉時檔裡什麼都沒有。從上一次量的複本抄 `string=` 那幾行；沒有上一次的複本，問使用者選了什麼（API 只看得出做了沒）。漏補時防禦會低估：Tribal Medicine 的 30% 護甲、閃避、能量護盾，讓能量護盾型角色少 8%（2026-12-20：3,466 對 3,758）。完成條件：選項型的 7 個，每個都補了值，或寫明「沒做」「不知道選了什麼」。
-5. **抗性懲罰。** 設成和遊戲面板對得上的那一個：`<Input name="resistancePenalty" number="-20"/>`；檔裡沒有這一項就是 -60%。完成條件：寫出設了多少、根據是什麼。
+5. **抗性懲罰。** 設成和遊戲面板對得上的那一個，例如第 4 章打完是 -50%：`<Input name="resistancePenalty" number="-50"/>`。檔裡沒有這一項就是 -60%。完成條件：寫出設了多少、根據是什麼。
 6. **條件。** 「近期消耗過元素灌注」「近期冰緩／點燃／感電過敵人」預設沒勾（「PoB2 怎麼算」的灌注、迴響兩條）。build 吃得到時兩個數字都報。完成條件：每個條件都寫明勾了沒。
 7. **物品給的技能。** 找沒有 `source` 的假技能組（「物品給的技能」那一節）：有的話把輔助搬回物品那組，關掉假的。完成條件：主技能是真的那組，報的是 PoB 實際用的等級。
-8. **核對。** 精魂、三抗和遊戲面板對一次；生命、能量護盾、精魂和上一次同步量的比，差很多先找原因（漏了第 4 步最常見）。完成條件：報數字時列出第 3 到 7 步設了什麼、和什麼對過。
-9. **留存。** 量過的複本存一份到不會被清掉的資料夾，現況檔寫出路徑：scratchpad 會被清，`Builds` 裡的角色檔每次同步都會被蓋掉，下一次量要從這份抄第 4 步。完成條件：現況檔寫的路徑上有這份複本。
+8. **跑和核對。** 用架好的 `bc_calc.lua` 跑複本，要比很多個變化時照「一次比很多個變化」寫腳本。精魂、三抗和遊戲面板對一次；生命、能量護盾、精魂和上一次同步量的比，差很多先找原因（漏了第 4 步最常見）。完成條件：報數字時列出第 3 到 7 步設了什麼、和什麼對過。
+9. **留存。** 量過的複本和那一次的 `poe_api_response.json` 各存一份到不會被清掉的資料夾，現況檔寫出路徑：scratchpad 會被清，`Builds` 裡的角色檔每次同步都會被蓋掉，下一次量要從這份抄第 4 步。完成條件：現況檔寫的路徑上有這份複本。
 
 ## 匯入時 PoB2 改掉的設定
 
