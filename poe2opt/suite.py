@@ -135,18 +135,22 @@ SPLIT_PENALTY = 2.0     # search2's penalty: a split is scored as search2 scores
 
 def pick_split(srch, alloc, attrs, kind):
     """The bare start's attributes (roadmap E0): every split of its attribute nodes (tree.attr_splits), evaluated at
-    once, scored as search2 scores a tree (value less penalty x the start's value x the constraint violation, under
-    srch's limits). The search changes one attribute node at a time and does not find its way from a bad split: on
-    p8, the same nodes from +8% (the guide's split) to -34% (all strength). Returns (split, attrs, the start's split's
-    score, the best score)."""
+    once. A split that leaves no attribute short (under srch's limits) first, then the best scored as search2 scores a
+    tree (value less penalty x the start's value x the constraint violation).
+    The split steers the search, which changes one attribute node at a time: on p8's bare start (search2, seed 1),
+    0 strength nodes, one short of the requirement, gave -8%; 1 to 15 gave +2% to +9%; 20 and 25, -9% and -24%. The
+    score alone picks the first (it pays to be a little short), so meeting the requirements comes first. On the grown
+    tree the split hardly matters: it is the path there that it changes.
+    Returns (split, attrs, the start's split's score, the chosen split's score)."""
     import tree as T
     splits = T.attr_splits(srch.tr, alloc, attrs)
     res = srch.evaluate([(alloc, attrs)] + [(alloc, at) for _, at in splits])
     ref = abs(srch.value(res[0]))
+    short = {a for a, _ in O.ATTRS}
 
     def score(r):
         return srch.value(r) - SPLIT_PENALTY * ref * srch.limits.violation(O.con_vector(r, kind))
-    best = max(range(len(splits)), key=lambda k: score(res[k + 1]))
+    best = max(range(len(splits)), key=lambda k: (not short & set(srch.limits.broken(res[k + 1])), score(res[k + 1])))
     return splits[best][0], splits[best][1], score(res[0]), score(res[best + 1])
 
 

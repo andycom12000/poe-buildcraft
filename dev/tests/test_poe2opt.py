@@ -473,33 +473,43 @@ class AttrSplits(unittest.TestCase):
     def test_the_split_the_search_scores_best(self):
         t = T.Tree(self.NODES, 1)
 
-        class Lim:
-            @staticmethod
-            def violation(vec):
-                return max(0.0, vec['ReqStr'] - vec['Str']) / 5
+        def srch(per_int, per_short):
+            class Lim:
+                @staticmethod
+                def violation(vec):
+                    return max(0.0, vec['ReqStr'] - vec['Str']) / per_short
 
-        class Srch:
-            tr, limits = t, Lim
+                @staticmethod
+                def broken(r):
+                    g = r['groups'][0]
+                    return ['Str'] if g['Str'] < g['ReqStr'] else []
 
-            @staticmethod
-            def evaluate(states):
-                out = []
-                for _, at in states:
-                    xs = [at[i] for i in (2, 3)]
-                    out.append({'groups': [{'CombinedDPS': 100 + 10 * xs.count('Intelligence'),
-                                            'Str': 5 * xs.count('Strength'), 'ReqStr': 5}]})
-                return out
+            class Srch:
+                tr, limits = t, Lim
 
-            @staticmethod
-            def value(r):
-                return r['groups'][0]['CombinedDPS']
+                @staticmethod
+                def evaluate(states):
+                    out = []
+                    for _, at in states:
+                        xs = [at[i] for i in (2, 3)]
+                        out.append({'groups': [{'CombinedDPS': 100 + per_int * xs.count('Intelligence'),
+                                                'Str': 5 * xs.count('Strength'), 'ReqStr': 5}]})
+                    return out
+
+                @staticmethod
+                def value(r):
+                    return r['groups'][0]['CombinedDPS']
+            return Srch
 
         alloc = {i: 0 for i in range(1, 6)}
+        start = {2: 'Intelligence', 3: 'Intelligence', 4: 'Dexterity'}
         # all intelligence is worth most and is short of strength: one strength node is the best score
-        split, at, before, after = suite.pick_split(Srch, alloc, {2: 'Intelligence', 3: 'Intelligence', 4: 'Dexterity'},
-                                                    'sum')
+        split, at, before, after = suite.pick_split(srch(10, 5), alloc, start, 'sum')
         self.assertEqual((split, at[2], at[3]), ((1, 0, 1), 'Strength', 'Intelligence'))
         self.assertEqual((before, after), (120 - 2 * 120 * 1, 110))
+        # a shortfall the score would pay for (160 - 2 * 160 * 5 / 100 > 130): the requirement still comes first
+        split, _, before, after = suite.pick_split(srch(30, 100), alloc, start, 'sum')
+        self.assertEqual((split, before > after), ((1, 0, 1), True))
 
 
 class KeepFile(unittest.TestCase):
