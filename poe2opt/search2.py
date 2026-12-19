@@ -76,6 +76,16 @@ def vadd(a, b, sign=1):
     return {k: a[k] + sign * b.get(k, 0) for k in a}
 
 
+def did(how, kicked, stripped):
+    """What a restart did, for phase_log: its kicks, its strip line, or a shake (after kicks that grew back to
+    nothing allowed, or a strip over the budget, the shake is the restart's)."""
+    if kicked:
+        return 'kick'
+    if stripped:
+        return 'strip'
+    return '%s+shake' % how if how else 'shake'
+
+
 class Search2(Search):
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
@@ -104,6 +114,7 @@ class Search2(Search):
         self.node_eff = {}                  # node -> removal effect estimate for nodes added since the last refresh
         self.zero_vec = {k: 0.0 for k in O.con_vector(self.base, kind)}
         self.rounds = {'refresh': 0, 'grow': 0, 'restart': 0}
+        self.phase_log = []                 # record only: per restart, what it did, its wall seconds and evaluations
         self._near = (None, None)           # near(): the last tree and its paths
 
     # ---- node values --------------------------------------------------------------------------------------------
@@ -936,10 +947,12 @@ class Search2(Search):
         1's kick when it has run already (fork), else NOT_RUN. Steps taken are appended to steps. (best, steps)"""
         k = self.shake_size[0]
         for r in range(1, self.restarts + 1):
+            t_r, e_r = time.time(), self.evals
             self.rounds['restart'] += 1
             if not self.vns:
                 k = self.rng.randint(*self.shake_size)
             how = self.how(r)
+            self.phase_log.append({'restart': r, 'how': how or 'shake'})
             if r == 1 and first is not NOT_RUN:
                 kicked = first
             else:
@@ -952,12 +965,16 @@ class Search2(Search):
             else:
                 shaken = self.shake(best[0], best[1], k, self.rng)
                 if not shaken:
+                    self.phase_log[-1].update(how=did(how, kicked, stripped), seconds=round(time.time() - t_r, 2),
+                                              evals=self.evals - e_r)
                     continue
                 a0, at0 = shaken
                 c0 = self.evaluate([(a0, at0)])[0]
                 self.refresh(a0, at0, c0, full=False)
                 trail = []
                 got = self.local(a0, at0, c0, trail, r)
+            self.phase_log[-1].update(how=did(how, kicked, stripped), seconds=round(time.time() - t_r, 2),
+                                      evals=self.evals - e_r)
             if self.value(got[2]) > self.value(best[2]) * (1 + 1e-6):
                 best = got
                 info = {'move': 'restart', 'start': r, 'shake': k, 'value': self.value(got[2]),

@@ -609,7 +609,10 @@ def solve_connected(tr, model, meta, seconds=30.0, rounds=60, solver='scipy', ea
     if early is not None:
         ask = lambda x: not islands(tr, meta, x) and early(x)  # noqa: E731
     for n in range(1, rounds + 1):
-        x, _ = solve(model, seconds, solver, ask)
+        t = time.time()
+        x, status = solve(model, seconds, solver, ask)
+        # record only: each solve's seconds and status (a solve the time limit stops depends on the machine)
+        meta.setdefault('solve_log', []).append((round(time.time() - t, 3), str(status)))
         if x is None:
             return None, n
         cut = islands(tr, meta, x)
@@ -619,6 +622,12 @@ def solve_connected(tr, model, meta, seconds=30.0, rounds=60, solver='scipy', ea
             for row in connect_cuts(tr, meta, layer, comp):
                 model.row(row, hi=0)
     return None, rounds
+
+
+def stopped_by_limit(status):
+    """Whether a solve's recorded status says a limit stopped it (scipy's milp: 1; highspy: kTimeLimit and the like)
+    rather than the gap, infeasibility or early."""
+    return status == '1' or 'Limit' in status
 
 
 def differ(n):
@@ -807,11 +816,13 @@ class Plan(search2.Search2):
         if key in self.memo_steps:
             got, values, log = self.memo_steps[key]
             self.addv, self.remv, self.node_eff, self.repv = (dict(d) for d in values)
-            self.plan_log.append(dict(log, solves=0, evals=0, memo=True))
+            self.plan_log.append(dict(log, solves=0, evals=0, memo=True, seconds=0.0, measure_seconds=0.0,
+                                      measure_evals=0, solve_seconds=0.0, max_solve=0.0, limit_hits=0))
             return copy.deepcopy(got)
-        e0 = self.evals
+        e0, t0 = self.evals, time.time()
         if not measured:
             self.measure(alloc, attrs, cur)
+        measure_evals, measure_seconds = self.evals - e0, time.time() - t0
         cv = self.value(cur)
         ok = not self.limits.broken(cur)
         here = 0.0 if ok else self.score(0.0, O.con_vector(cur, self.kind), cv)
@@ -880,9 +891,15 @@ class Plan(search2.Search2):
         self.last_solves = meta['solves']
         if best is None and closer is not None:
             best = closer[1]
+        sl = meta.get('solve_log', [])
         self.plan_log.append({'value': cv, 'step': step or self.step, 'rounds': rounds, 'solves': meta['solves'],
                               'best': best[0] if best else None, 'evals': self.evals - e0,
-                              **({'early': len(stops)} if self.early else {})})
+                              **({'early': len(stops)} if self.early else {}),
+                              # record only: this step's wall seconds (one thread), the measuring and the solves
+                              'seconds': round(time.time() - t0, 2), 'measure_seconds': round(measure_seconds, 2),
+                              'measure_evals': measure_evals, 'solve_seconds': round(sum(s for s, _ in sl), 2),
+                              'max_solve': max((s for s, _ in sl), default=0.0),
+                              'limit_hits': sum(1 for _, st in sl if stopped_by_limit(st))})
         if key is not None:
             self.memo_steps[key] = (copy.deepcopy(best), tuple(dict(d) for d in (self.addv, self.remv, self.node_eff,
                                                                                 self.repv)), self.plan_log[-1])

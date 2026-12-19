@@ -44,6 +44,10 @@ seeds; with two or more cells, compare.py's means over all of them too):
             nothing further out needs (plan.reach_prune), both the same best value but maybe another plan within
             the gap; the root node's plan when PoB takes it (Plan early); in a round, no plan that gains the same
             way as one PoB found missing a constraint (Plan dedupe)
+Each run also records, without changing anything: its planning steps (plan_log: each step's wall seconds, its
+measuring and its solves), the solves a limit stopped (solve_limit_hits: a solve the time limit stops depends on the
+machine), the first local search (first_local) and each restart's wall seconds and evaluations (phases). The solver
+seconds (solver_seconds) add up the kick threads, so with kick_threads they can exceed the wall clock.
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
@@ -64,6 +68,9 @@ import compare  # noqa: E402
 import gems  # noqa: E402
 
 UNLIMITED = 10 ** 6
+# a planning step's fields kept in the result (plan.Plan.plan_log): seconds are the step's own thread's wall clock
+PLAN_FIELDS = ('step', 'best', 'value', 'solves', 'evals', 'memo', 'seconds', 'measure_seconds', 'measure_evals',
+               'solve_seconds', 'max_solve', 'limit_hits')
 
 
 def shake_for(budget):
@@ -306,6 +313,13 @@ def main():
                             r['plan_steps'] = len(s.plan_log)
                             r['plan_taken'] = sum(1 for x in s.plan_log if x['best'])
                             r['plan_evals'] = sum(x['evals'] for x in s.plan_log)
+                            # record only: per planning step, and the solves a limit stopped (machine-dependent)
+                            r['solve_limit_hits'] = sum(x.get('limit_hits', 0) for x in s.plan_log)
+                            r['plan_log'] = [{k: x.get(k) for k in PLAN_FIELDS} for x in s.plan_log]
+                        if getattr(s, 'first_local', None) is not None:
+                            r['first_local'] = s.first_local
+                        if getattr(s, 'phase_log', None) is not None:
+                            r['phases'] = s.phase_log
                         if getattr(s, 'fork_log', None) is not None:
                             r['prefix'] = s.prefix
                             r['branches'] = s.fork_log
@@ -321,7 +335,9 @@ def main():
                         print('%-12s %-8s seed %d: %+.2f%%, %d evals, %.1fs%s%s' % (
                             r['task'], m, seed, 100.0 * (r['final'] / r['build_value'] - 1), r['evals'],
                             r['seconds'], ' (solver %.1fs)' % r['solver_seconds'] if 'solver_seconds' in r else '',
-                            '' if r['allowed'] else ' (breaks a constraint)'), flush=True)
+                            '' if r['allowed'] else ' (breaks a constraint)') + (
+                            ' (%d solves stopped by a limit)' % r['solve_limit_hits'] if r.get('solve_limit_hits')
+                            else ''), flush=True)
     after = luajit_count()
     search_seconds = time.time() - t0
 
