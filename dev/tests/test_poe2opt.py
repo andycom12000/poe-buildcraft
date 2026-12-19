@@ -21,6 +21,7 @@ import limits as LF  # noqa: E402
 import linearity  # noqa: E402
 import lint  # noqa: E402
 import objective as O  # noqa: E402
+import optimize  # noqa: E402
 import plan  # noqa: E402
 import search  # noqa: E402
 import search2  # noqa: E402
@@ -87,6 +88,24 @@ class TreeRules(unittest.TestCase):
 
     def test_removable(self):
         self.assertEqual(sorted(tr().removable({1: 0, 2: 0, 3: 0, 4: 0, 5: 0})), [4, 5])
+
+    def test_repoolable(self):
+        t = tr()
+        # b3 leads only to c4 of weapon set 1; a2 also to the shared b3
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 1}), {3: 1})
+        # once b3 has moved, a2 leads only to weapon set 1
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 1, 4: 1}), {2: 1})
+        # a shared node behind it, nodes of two sets behind it, kept, or a leaf: none
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 1, 7: 0}), {})
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 1, 7: 2}), {})
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 1}, keep={3}), {})
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 3: 0, 4: 0}), {})
+        # a keystone stays shared even when only a weapon set's node is behind it
+        self.assertEqual(t.repoolable({1: 0, 2: 0, 5: 0, 6: 0, 8: 1}), {})
+        # moving what it names leaves every node reachable
+        for alloc in ({1: 0, 2: 0, 3: 0, 4: 1}, {1: 0, 2: 0, 3: 1, 4: 1}):
+            for i, k in t.repoolable(alloc).items():
+                self.assertEqual(t.unreachable({**alloc, i: k}), [])
 
     def test_removable_matches_brute_force_on_graphs_with_cycles(self):
         import random
@@ -433,6 +452,234 @@ class Searches(unittest.TestCase):
         self.assertEqual(s.edits(alloc, {}), 0)
 
 
+#   S1 - a2 - t3 - t4 - p5 (notable of weapon set 1, no value: a pin)
+#         \- n6 (notable, value 5, shared only: marked as a socket)
+REPOOL_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 6], mk='a'), node(3, linked=[2, 4], mk='t'),
+                node(4, linked=[3, 5], mk='t'), node(5, 'Notable', [4], mk='p'),
+                node(6, 'Notable', [2], mk='n', socket=True)]
+
+
+class Repool(unittest.TestCase):
+    def run_search(self, **kw):
+        # the shared pool is full (a2, t3, t4) and nothing in it can go: t3 and t4 lead to the pin
+        t = T.Tree(REPOOL_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 5: 1}
+        s = search2.Search2(FakePool(base, {2: 1, 6: 5}), t, base, {}, [], 'sum', 1.0, 10, 4,
+                            {'shared': 3, 'ws1': 3}, log=lambda *_: None, restarts=0, **kw)
+        return s, s.run()
+
+    def test_off_by_default(self):
+        s, (alloc, _, _) = self.run_search()
+        self.assertEqual(alloc, {1: 0, 2: 0, 3: 0, 4: 0, 5: 1})
+        self.assertEqual(s.repv, {})
+
+    def test_a_chain_to_a_weapon_set_pays_for_a_shared_path(self):
+        s, (alloc, _, steps) = self.run_search(repool=True)
+        self.assertEqual(alloc, {1: 0, 2: 0, 3: 0, 4: 1, 5: 1, 6: 0})
+        self.assertEqual([st.get('repool') for st in steps], [[4]])
+
+
+#   S1 - a2 - x3 - x4 - c5 - n6 (notable, value 5, pinned)
+#         \- d7 - d8 -/          (d7, d8: value 3 each; x3, x4, c5: none)
+BRIDGE_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 7], mk='a'), node(3, linked=[2, 4], mk='x'),
+                node(4, linked=[3, 5], mk='x'), node(5, linked=[4, 6, 8], mk='c'), node(6, 'Notable', [5], mk='n'),
+                node(7, linked=[2, 8], mk='d'), node(8, linked=[7, 5], mk='d')]
+
+
+class Bridges(unittest.TestCase):
+    def test_bridges(self):
+        t = T.Tree(BRIDGE_NODES, 1)
+        alloc = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}
+        # each bridge once, from its lower end
+        self.assertEqual([(u, tuple(p), w) for u, p, w in t.bridges(alloc, 4)], [(2, (7, 8), 5)])
+        self.assertEqual(t.bridges(alloc, 1), [])
+        # a node of a weapon set at the far end: not a shared bridge
+        self.assertEqual(t.bridges({1: 0, 2: 0, 3: 0, 4: 0, 5: 1, 6: 1}, 4), [])
+
+    def test_runs_on_the_cycle(self):
+        t = T.Tree(BRIDGE_NODES, 1)
+        alloc = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}
+        self.assertEqual(t.cycle_runs(alloc, 2, 5), [[3, 4]])
+        self.assertEqual(t.cycle_runs(alloc, 2, 5, keep={3}), [[4]])
+        # a branch on x4: it stays, so x4 does too
+        nodes = BRIDGE_NODES + [node(9, linked=[4])]
+        nodes[3] = node(4, linked=[3, 5, 9], mk='x')
+        self.assertEqual(T.Tree(nodes, 1).cycle_runs({**alloc, 9: 0}, 2, 5), [[3]])
+
+    def run_search(self, **kw):
+        # the shared pool is full and nothing can go: x3, x4 and c5 lead to the pinned n6
+        t = T.Tree(BRIDGE_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}
+        s = search2.Search2(FakePool(base, {2: 1, 6: 5, 7: 3, 8: 3}), t, base, {}, [], 'sum', 1.0, 10, 4,
+                            {'shared': 5}, log=lambda *_: None, restarts=0, pins=({6}, set()), **kw)
+        return s.run()
+
+    def test_off_by_default(self):
+        self.assertEqual(sorted(self.run_search()[0]), [1, 2, 3, 4, 5, 6])
+
+    def test_the_route_changes(self):
+        alloc, _, steps = self.run_search(bridge=True)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6, 7, 8])
+        self.assertEqual([st.get('bridge') for st in steps], [[3, 4]])
+
+
+#   S1 - a2 - x3 - x4 - x9 - c5 - n6 (notable, value 5, pinned)
+#         |\- d7 - d8 ------/          (d7, d8, x3, x4, x9, c5: no value)
+#         \-- e10 (notable, value 4)
+KICK_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 7, 10], mk='a'), node(3, linked=[2, 4], mk='x'),
+              node(4, linked=[3, 9], mk='x'), node(9, linked=[4, 5], mk='x'), node(5, linked=[9, 6, 8], mk='c'),
+              node(6, 'Notable', [5], mk='n'), node(7, linked=[2, 8], mk='d'), node(8, linked=[7, 5], mk='d'),
+              node(10, 'Notable', [2], mk='e')]
+
+
+class Kicks(unittest.TestCase):
+    def test_kicks(self):
+        t = T.Tree(KICK_NODES, 1)
+        alloc = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}
+        # the bridge d7-d8 frees a point: the run x3 x4 x9 goes (both ways of choosing what goes give the same)
+        self.assertEqual(t.kicks(alloc, 4, keep={6}), [([7, 8], [3, 4, 9])])
+        # a bridge that frees nothing is not a kick
+        self.assertEqual(T.Tree(BRIDGE_NODES, 1).kicks({1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}, 4, keep={6}), [])
+        # x12 between x9 and c5 holds a branch b11: the run stops before it; the second way takes x12 and b11 too
+        nodes = [n for n in KICK_NODES if n['id'] not in (9, 5)] + [
+            node(9, linked=[4, 12], mk='x'), node(12, linked=[9, 5, 11], mk='x'), node(11, linked=[12], mk='b'),
+            node(5, linked=[12, 6, 8], mk='c')]
+        t = T.Tree(nodes, 1)
+        alloc = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 12: 0, 11: 0, 5: 0, 6: 0}
+        self.assertEqual(t.kicks(alloc, 4, keep={6}), [([7, 8], [3, 4, 9]), ([7, 8], [3, 4, 9, 11, 12])])
+        # b11 kept: the second way can only take the run
+        self.assertEqual(t.kicks(alloc, 4, keep={6, 11}), [([7, 8], [3, 4, 9])])
+
+    def run_search(self, nodes=KICK_NODES, values=None, **kw):
+        # the shared pool is full; nothing can go but by changing the route, which alone gains nothing (no grow move)
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}
+        s = search2.Search2(FakePool(base, values or {2: 1, 6: 5, 10: 4}), T.Tree(nodes, 1), base, {}, [], 'sum', 1.0,
+                            10, 4, {'shared': 6}, log=lambda *_: None, restarts=1, pins=({6}, set()), **kw)
+        return s.run()
+
+    def test_off_by_default(self):
+        self.assertEqual(sorted(self.run_search()[0]), [1, 2, 3, 4, 5, 6, 9])
+
+    def test_a_restart_kicks_the_route(self):
+        alloc, _, steps = self.run_search(bridge=True)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6, 7, 8, 10])
+        self.assertEqual([st.get('kick') for st in steps if st['move'] == 'restart'], [1])
+
+    def test_every_kick_is_tried(self):
+        # a second way round, f13 alone, frees two points, and g15 (value 3) hangs on it; once the route is d7-d8
+        # nothing leads there (the bridge to f13 gains nothing at the time), so only trying both kicks finds it
+        nodes = [n for n in KICK_NODES if n['id'] not in (2, 5)] + [
+            node(2, linked=[1, 3, 7, 10, 13], mk='a'), node(5, linked=[9, 6, 8, 13], mk='c'),
+            node(13, linked=[2, 5, 15], mk='f'), node(15, 'Notable', [13], mk='g')]
+        alloc, _, steps = self.run_search(nodes, {2: 1, 6: 5, 10: 4, 15: 3}, bridge=True)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6, 10, 13, 15])
+        self.assertEqual([st.get('kick') for st in steps if st['move'] == 'restart'], [2])
+
+
+class Strip(unittest.TestCase):
+    def search(self, nodes=SEARCH_NODES, base=None, budget=10, **kw):
+        base = base or {i: 0 for i in range(1, 8)}
+        return search2.Search2(FakePool(base, SEARCH_VALUES), T.Tree(nodes, 1), base, {}, [], 'sum', 1.0, budget, 4,
+                               {'shared': 6}, log=lambda *_: None, pins=({7}, set()), **kw)
+
+    def test_skeleton(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        full = {i: 0 for i in range(1, 8)}
+        self.assertEqual(t.skeleton(full, {}, {7}), ({1: 0, 2: 0, 5: 0, 6: 0, 7: 0}, {}))
+
+    def test_off_by_default(self):
+        s = KickSearch().make(bridge=True, restarts=3)
+        s.run()
+        self.assertNotIn('strip', s.rounds)
+
+    def test_odd_restarts_take_turns(self):
+        s = KickSearch().make(bridge=True, strip=True, restarts=3)
+        s.run()
+        self.assertEqual((s.rounds['kick'], s.rounds['strip']), (1, 1))
+
+    def test_over_the_edit_budget_no_strip(self):
+        # the skeleton drops b3 and c4: two edits
+        self.assertIsNone(self.search(budget=1, strip=True).strip_line({i: 0 for i in range(1, 8)}, {}, 1))
+        self.assertIsNotNone(self.search(budget=2, strip=True).strip_line({i: 0 for i in range(1, 8)}, {}, 1))
+
+    def test_the_line_keeps_its_best(self):
+        # the tree grown back from the skeleton is worse (7) than the one after a shake (8): the line returns that one
+        s = self.search(strip=True)
+        grown = iter([{1: 0, 2: 0, 5: 0, 6: 0, 7: 0}, {i: 0 for i in range(1, 8)}, {1: 0, 2: 0, 3: 0, 5: 0, 6: 0, 7: 0},
+                      {1: 0, 2: 0, 5: 0, 6: 0, 7: 0}])
+        s.shake = lambda alloc, attrs, k, rng: (alloc, attrs)
+
+        def local(alloc, attrs, cur, steps, tag):
+            a = next(grown)
+            steps.append({'move': 'grow'})
+            return a, {}, s.evaluate([(a, {})])[0]
+        s.local = local
+        (alloc, _, cur), trail = s.strip_line({i: 0 for i in range(1, 8)}, {}, 1)
+        self.assertEqual(sorted(alloc), [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(len(trail), 2)
+
+
+class Forks(unittest.TestCase):
+    """forks: the first local search and restart 1's kicks run once, the rest once per seed, the best is kept."""
+    def search(self, **kw):
+        s = KickSearch().make(bridge=True, strip=True, restarts=4, **kw)
+        draws = []
+        # every shake records the size it was given and one draw of the generator it was given, and shakes nothing
+        s.shake = lambda alloc, attrs, k, rng: draws.append((k, rng.random()))
+        return s, s.run(), draws
+
+    def test_off_by_default(self):
+        s, _, _ = self.search()
+        self.assertIsNone(s.fork_log)
+        self.assertEqual(s.rounds['kick'], 1)
+
+    def test_each_branch_is_the_run_with_its_seed(self):
+        alone = {sd: self.search(seed=sd) for sd in (1, 2, 3)}
+        s, (alloc, attrs, steps), draws = self.search(forks=[1, 2, 3])
+        # the generators line up: the branches draw what the runs alone drew after restart 1's kicks
+        self.assertEqual(draws, alone[1][2] + alone[2][2] + alone[3][2])
+        self.assertEqual([b['seed'] for b in s.fork_log], [1, 2, 3])
+        for b in s.fork_log:
+            a, (aa, aat, _), _ = alone[b['seed']]
+            self.assertEqual(b['final'], a.value(a.evaluate([(aa, aat)])[0]))
+            self.assertEqual(b['edits'], a.edits(aa, aat))
+        # the first branch starts where a run alone would be after restart 1: same evaluations
+        self.assertEqual(s.prefix['evals'] + s.fork_log[0]['evals'], alone[1][0].evals)
+        best = max(alone.values(), key=lambda x: x[0].value(x[0].evaluate([x[1][:2]])[0]))
+        self.assertEqual(sorted(alloc.items()), sorted(best[1][0].items()))
+
+    def test_the_kicks_run_once(self):
+        s, _, _ = self.search(forks=[1, 2, 3])
+        # restart 1 kicks (once, before the branches), restart 3 strips (once per branch)
+        self.assertEqual((s.rounds['kick'], s.rounds['strip']), (1, 3))
+
+    def test_every_branch_starts_from_the_same_node_values(self):
+        s = KickSearch().make(bridge=True, strip=True, restarts=4, forks=[1, 2])
+        seen, loop = [], s.restarts_from
+
+        def spy(best, steps, first):
+            seen.append(tuple(dict(d) for d in (s.addv, s.remv, s.repv, s.node_eff)))
+            got = loop(best, steps, first)
+            s.addv[('junk',)] = (1.0, {})       # what a branch leaves must not reach the next one
+            s.remv.clear()
+            return got
+        s.restarts_from = spy
+        s.run()
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0], seen[1])
+
+    def test_branch_seeds(self):
+        self.assertEqual(suite.fork_seeds(1, 3), [1, 2, 3])
+        self.assertEqual(suite.fork_seeds(2, 3), [4, 5, 6])
+
+
+class KickSearch:
+    def make(self, **kw):
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}
+        return search2.Search2(FakePool(base, {2: 1, 6: 5, 10: 4}), T.Tree(KICK_NODES, 1), base, {}, [], 'sum', 1.0,
+                               10, 4, {'shared': 6}, log=lambda *_: None, pins=({6}, set()), **kw)
+
+
 #   S1 - a2 - b3 (notable)
 #         \- K4 (keystone)
 KEYSTONE_NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 4], mk='a'), node(3, 'Notable', [2], mk='b'),
@@ -679,6 +926,39 @@ class Suite(unittest.TestCase):
     def test_shake_follows_the_budget(self):
         self.assertEqual(suite.shake_for(10), (3, 6))
         self.assertEqual(suite.shake_for(suite.UNLIMITED), (12, 24))
+
+
+class OptimizeSeeds(unittest.TestCase):
+    def test_seeds(self):
+        self.assertEqual(optimize.parse_seeds('1'), [1])
+        self.assertEqual(optimize.parse_seeds(' 1, 2 ,3'), [1, 2, 3])
+        for bad in ('', '1,1', '0', 'x'):
+            with self.assertRaises(SystemExit):
+                optimize.parse_seeds(bad)
+
+    def test_one_seed_by_default_as_before(self):
+        # seed 1, the default, passes nothing: the search's own default, the search as it ran before --seeds
+        self.assertEqual(optimize.search_kw('v2', 6, False, [1]), {'restarts': 6, 'keystones': False})
+        self.assertEqual(optimize.search_kw('v1', 6, True, [1]), {'keystones': True})
+        self.assertEqual(optimize.search_kw('v2', 6, False, [2]), {'restarts': 6, 'keystones': False, 'seed': 2})
+
+    def test_several_seeds_fork(self):
+        self.assertEqual(optimize.search_kw('v2', 6, False, [1, 2, 3]),
+                         {'restarts': 6, 'keystones': False, 'forks': [1, 2, 3]})
+        with self.assertRaises(SystemExit):
+            optimize.search_kw('v1', 6, False, [1, 2])          # v1 has no restarts to fork
+
+    def test_the_report_names_the_branch_kept(self):
+        s = KickSearch().make(bridge=True, strip=True, restarts=4, forks=[1, 2, 3])
+        alloc, attrs, _ = s.run()
+        final = s.evaluate([(alloc, attrs)])[0]
+        rep = optimize.fork_report(s)
+        self.assertEqual([b['seed'] for b in rep['branches']], [1, 2, 3])
+        kept = [b for b in rep['branches'] if b['seed'] == rep['chosen']][0]
+        self.assertEqual(kept['final'], s.value(final))
+        # several equal branches: the first, as search2 keeps it
+        self.assertEqual(rep['chosen'], 1)
+        self.assertIsNone(optimize.fork_report(KickSearch().make(bridge=True, restarts=1)))
 
 
 GEM_XML = ('<PathOfBuilding2><Skills activeSkillSet="1"><SkillSet id="1">'

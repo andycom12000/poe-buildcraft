@@ -44,13 +44,9 @@ def watched(res):
 
 
 def skeleton(tr, alloc, attrs, keep):
-    """The build without every node it can lose one at a time but its start nodes, ascendancy and keep."""
-    sk = dict(alloc)
-    while True:
-        rem = [i for i in tr.removable(sk) if i not in keep and not tr.is_asc(i) and not tr.is_start(i)]
-        if not rem:
-            return sk, {i: x for i, x in attrs.items() if i in sk}
-        del sk[rem[0]]
+    """The build without every node it can lose one at a time but its start nodes, ascendancy and keep
+    (tree.Tree.skeleton)."""
+    return tr.skeleton(alloc, attrs, keep)
 
 
 def main():

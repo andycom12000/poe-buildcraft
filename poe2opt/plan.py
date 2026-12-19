@@ -518,7 +518,7 @@ class Plan(search2.Search2):
     def measure(self, alloc, attrs, cur):
         """The values of every node within radius (every attribute, every pool in reach) and of every allocated
         node's removal, measured again at this tree."""
-        self.addv, self.remv, self.node_eff = {}, {}, {}
+        self.addv, self.remv, self.node_eff, self.repv = {}, {}, {}, {}
         self.rounds['refresh'] += 1
         cv, cvec = self.value(cur), O.con_vector(cur, self.kind)
         # adds and removals have keys of the same shape: each needs its own set

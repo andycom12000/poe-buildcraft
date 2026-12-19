@@ -2,7 +2,8 @@
 
 usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch,zero] [--seeds 1,2,3]
                                [--methods search2,c2] [--edits all] [--restarts 6] [--search2-restarts N]
-                               [--plan-step 10] [--plan-radius 10] [--plan-solutions 4] [--workers 8] [--out NAME]
+                               [--plan-step 10] [--plan-radius 10] [--plan-solutions 4] [--forks 3] [--workers 8]
+                               [--out NAME]
        python poe2opt/suite.py --report RESULT.json
 
 The cases are in a JSON file, by default suite.json in the fixtures folder (local, like the fixtures themselves):
@@ -24,6 +25,17 @@ seeds):
             best file has them too: then every output field must match on reload, and the constraints must hold there
   seq       c2's control: the tree search once with more restarts (--seq-restarts, default 3 x --restarts, to match
             c2's evaluations), then the gems once
+  ilprp     ilp whose local search may also pay for a shared path by repooling (search2's repool: shared nodes only
+            one weapon set needs move into that set), for starts that put such a chain in shared (zero)
+  ilpbr     ilprp whose local search may also change the tree's route (search2's bridge: a shared path joining two
+            allocated nodes, the nodes between them on the tree given back; every odd restart tries every change
+            of route instead of shaking, tree.kicks, and keeps the best)
+  ilpst     ilpbr whose odd restarts take turns: every change of route, then the best tree stripped back to its
+            skeleton and grown again with shakes of its own (search2's strip)
+  ilpsf     ilpst whose first local search and restart 1's changes of route (no seed changes them) run once, the
+            rest once per seed of a branch (--forks of them: seed s gives seeds (s-1)*forks+1 ..), the best branch
+            kept (search2's forks); its runs record the shared part (prefix) and each branch (branches), and
+            their evaluations count all of them
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
@@ -76,17 +88,39 @@ def run_seq(ctx, start, seed, a):
     return s, alloc, attrs
 
 
-def run_ilp(ctx, start, seed, a):
+def run_ilp(ctx, start, seed, a, **kw):
     import plan
     s = plan.Plan(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
                   ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
                   budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.restarts, shake=shake_for(ctx['budget']),
-                  seed=seed, cache={}, step=a.plan_step, radius=a.plan_radius, solutions=a.plan_solutions)
+                  seed=seed, cache={}, step=a.plan_step, radius=a.plan_radius, solutions=a.plan_solutions, **kw)
     alloc, attrs, _ = s.run()
     return s, alloc, attrs
 
 
-METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp}
+def run_ilp_repool(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True)
+
+
+def run_ilp_bridge(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True)
+
+
+def run_ilp_strip(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True)
+
+
+def fork_seeds(seed, n):
+    """The seeds of ilpsf's n branches for a run's seed: runs with different seeds share none."""
+    return [(seed - 1) * n + j + 1 for j in range(n)]
+
+
+def run_ilp_fork(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, forks=fork_seeds(seed, a.forks))
+
+
+METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
+           'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork}
 
 
 def gem_edits(info, changes):
@@ -181,6 +215,7 @@ def main():
     ap.add_argument('--plan-step', type=int, default=10)
     ap.add_argument('--plan-radius', type=int, default=10)
     ap.add_argument('--plan-solutions', type=int, default=4)
+    ap.add_argument('--forks', type=int, default=3, help="ilpsf's branches")
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--out', default='suite')
     ap.add_argument('--report', default=None, help='print the table of an earlier result')
@@ -249,6 +284,9 @@ def main():
                             r['plan_steps'] = len(s.plan_log)
                             r['plan_taken'] = sum(1 for x in s.plan_log if x['best'])
                             r['plan_evals'] = sum(x['evals'] for x in s.plan_log)
+                        if getattr(s, 'fork_log', None) is not None:
+                            r['prefix'] = s.prefix
+                            r['branches'] = s.fork_log
                         gem_changes = getattr(s, 'gem_changes', None)
                         if gem_changes is not None:
                             r['gems'] = gem_changes
