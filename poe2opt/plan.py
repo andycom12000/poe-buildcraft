@@ -102,7 +102,7 @@ class Model:
 
 
 def plan_model(tr, alloc, attrs, cur_value, cvec, limits, pool_limits, modes, pinned, add_eff, rem_eff, step,
-               radius, budget=None, penalty=2.0):
+               radius, budget=None, penalty=2.0, reach=False):
     """(Model, meta) of the planning step at the tree (alloc, attrs).
 
     add_eff(i, mode, attr) -> (objective change, con_vector change) of adding node i alone, or None when not measured
@@ -154,6 +154,9 @@ def plan_model(tr, alloc, attrs, cur_value, cvec, limits, pool_limits, modes, pi
                     cand.setdefault(t, []).append((mode, o, e))
     for t in prune(tr, alloc, cand, cur_value):
         del cand[t]
+    if reach:
+        for t in reach_prune(tr, alloc, cand, cur_value, modes, budget):
+            del cand[t]
     for t in sorted(cand):
         for mode, o, e in cand[t]:
             new(t, mode, o, False, log_ratio(e[0], cur_value), e[1])
@@ -284,6 +287,54 @@ def prune(tr, alloc, cand, cur_value):
     return out
 
 
+def reach_prune(tr, alloc, cand, cur_value, modes, budget=None):
+    """The new nodes to leave out once their useless states (`useless`, one state at a time) that no state further
+    from the start may hang on are taken off cand (in place). The connection rows let a node hang only on a closer
+    neighbour (layer_distances), so a useless state is chosen only for a node further out, in a layer it serves
+    (a shared state serves every layer, a weapon set's only its own); the allocated nodes count as further out
+    wherever they are. Taking off a state nothing needs and that gains nothing leaves the same best plan: setting
+    it to 0 in any solution keeps every row (it helps none) and the objective (it adds nothing). With an edit budget,
+    a state of the build's tree is never useless: it gives an edit back. Takes off far more than prune: the attribute
+    nodes help a constraint and stay, but the travel nodes past the last useful node go."""
+    roots = {i for i in alloc if tr.nodes[i].get('type') == 'ClassStart'}
+    back = set()
+    if budget is not None and budget[2] < UNLIMITED:
+        back = {(i, md) for i, md in budget[0].items()}
+    region = {t: {md for md, _, _ in sts} for t, sts in cand.items()}
+    for i in alloc:
+        if i in tr.main_set:
+            region.setdefault(i, set()).add(alloc[i])
+    dist = {}
+    for layer in sorted(set(modes) | {0}):
+        use = set(layer_modes(layer))
+        dist[layer] = layer_distances(tr, alloc, roots, {i for i, ms in region.items() if ms & use}, tuple(use))
+    need = {(t, md) for t, sts in cand.items() for md, o, e in sts
+            if (t, md) in back or not useless([(md, o, e)], cur_value)}
+    work = list(need) + [(i, alloc[i]) for i in alloc if i in tr.main_set]
+    seen = set()
+    while work:
+        j, layer = work.pop()
+        if (j, layer) in seen:
+            continue
+        seen.add((j, layer))
+        d = dist[layer]
+        if j not in d:
+            continue
+        use = layer_modes(layer)
+        for t in tr.adj[j]:
+            if t in cand and t in d and d[t] < d[j]:
+                for md in region[t]:
+                    if md in use and (t, md) not in need:
+                        need.add((t, md))
+                        work.append((t, md))
+    out = set()
+    for t in list(cand):
+        cand[t] = [s for s in cand[t] if (t, s[0]) in need]
+        if not cand[t]:
+            out.add(t)
+    return out
+
+
 def layer_distances(tr, alloc, roots, region, use_modes):
     """{node: distance from the start} for one layer: allocated nodes of the layer's modes along the tree as it is
     (breadth first from the start), then the other region nodes one more than their closest neighbour with a
@@ -386,9 +437,15 @@ def rel_gap(model):
     return GAP / max(abs(model.const), 1.0)
 
 
-def solve(model, seconds=30.0):
-    """(x, status) of the best solution scipy's milp (HiGHS) finds within GAP or the time limit; x None when there is
-    none. The time limit is only a guard: a solve it stops depends on the machine's speed."""
+def solve(model, seconds=30.0, solver='scipy'):
+    """(x, status) of the best solution HiGHS finds within GAP or the time limit; x None when there is none. The time
+    limit is only a guard: a solve it stops depends on the machine's speed. solver: 'scipy' (scipy's milp and the
+    HiGHS it bundles) or 'highs' (the highspy package: a newer HiGHS, measured 1.7 times as fast on plan models from
+    p8, same optimum; where several solutions are equally good it may return another one)."""
+    if solver == 'highs':
+        return solve_highs(model, seconds)
+    if solver != 'scipy':
+        raise ValueError('unknown solver %r' % solver)
     import numpy as np
     from scipy.optimize import Bounds, LinearConstraint, milp
     from scipy.sparse import coo_array
@@ -412,6 +469,41 @@ def solve(model, seconds=30.0):
     return [float(v) for v in res.x], res.status
 
 
+def solve_highs(model, seconds=30.0):
+    """solve() through highspy, with the same options."""
+    import highspy
+    import numpy as np
+    from scipy.sparse import coo_array
+    n = len(model.c)
+    rows, cols, data = [], [], []
+    for k, (coefs, a, b) in enumerate(model.rows):
+        for v, x in coefs.items():
+            rows.append(k)
+            cols.append(v)
+            data.append(x)
+    A = coo_array((data, (rows, cols)), shape=(len(model.rows), n)).tocsc()
+    lp = highspy.HighsLp()
+    lp.num_col_, lp.num_row_ = n, len(model.rows)
+    lp.col_cost_ = -np.array(model.c, dtype=float)
+    lp.col_lower_, lp.col_upper_ = np.array(model.lb, dtype=float), np.array(model.ub, dtype=float)
+    lp.row_lower_ = np.array([r[1] for r in model.rows], dtype=float)
+    lp.row_upper_ = np.array([r[2] for r in model.rows], dtype=float)
+    lp.a_matrix_.format_ = highspy.MatrixFormat.kColwise
+    lp.a_matrix_.start_, lp.a_matrix_.index_, lp.a_matrix_.value_ = A.indptr, A.indices, A.data
+    lp.integrality_ = [highspy.HighsVarType.kInteger if x else highspy.HighsVarType.kContinuous
+                       for x in model.integer]
+    h = highspy.Highs()
+    for k, v in (('output_flag', False), ('time_limit', float(seconds)), ('mip_rel_gap', rel_gap(model)),
+                 ('presolve', 'on' if PRESOLVE else 'off')):
+        h.setOptionValue(k, v)
+    h.passModel(lp)
+    h.run()
+    status = h.getModelStatus()
+    if h.getInfo().primal_solution_status != 2:        # kSolutionStatusFeasible
+        return None, status
+    return [float(v) for v in h.getSolution().col_value], status
+
+
 def changes(meta, x):
     """The variables that change the tree: current states set to 0 and other states set to 1."""
     return [v for v, s in enumerate(meta['states']) if (x[v] > 0.5) != s[3]]
@@ -429,11 +521,11 @@ def decode(meta, alloc, attrs, x):
     return a, at
 
 
-def solve_connected(tr, model, meta, seconds=30.0, rounds=60):
+def solve_connected(tr, model, meta, seconds=30.0, rounds=60, solver='scipy'):
     """solve(), adding connect_cuts for every cut-off group of the solution until it has none: (x, solves), x None
     when no solution is found (or the rounds run out)."""
     for n in range(1, rounds + 1):
-        x, _ = solve(model, seconds)
+        x, _ = solve(model, seconds, solver)
         if x is None:
             return None, n
         cut = islands(tr, meta, x)
@@ -450,14 +542,14 @@ def differ(n):
     return max(2, n // 4) if n > 1 else 1
 
 
-def plans(tr, model, meta, k, seconds=30.0):
+def plans(tr, model, meta, k, seconds=30.0, solver='scipy'):
     """Up to k connected solutions, each followed by a cut that the next ones differ from it in differ(n) of its n
     changed nodes: [(predicted log change, x)], best first. Stops early when the best solution left changes nothing.
     The cuts are added to the model; meta['solves'] counts the solver calls."""
     out = []
     meta.setdefault('solves', 0)
     for _ in range(k):
-        x, n = solve_connected(tr, model, meta, seconds)
+        x, n = solve_connected(tr, model, meta, seconds, solver=solver)
         meta['solves'] += n
         if x is None:
             break
@@ -508,10 +600,11 @@ def tighten(model, meta, results):
 class Plan(search2.Search2):
     """search2 with a planning step when the local search is stuck (module docstring)."""
     def __init__(self, *args, step=10, radius=10, solutions=4, solve_seconds=30.0, plan_penalty=2.0, plan_repairs=2,
-                 **kw):
+                 solver='scipy', reach=False, lazy=False, **kw):
         super().__init__(*args, **kw)
         self.step, self.radius, self.solutions = step, radius, solutions
         self.solve_seconds, self.plan_penalty, self.plan_repairs = solve_seconds, plan_penalty, plan_repairs
+        self.solver, self.reach, self.lazy = solver, reach, lazy
         self.plan_log = []          # per planning step: plans, PoB's verdicts, solver seconds, evaluations
         self.timing.setdefault('solver', 0.0)
 
@@ -522,7 +615,7 @@ class Plan(search2.Search2):
         self.rounds['refresh'] += 1
         cv, cvec = self.value(cur), O.con_vector(cur, self.kind)
         # adds and removals have keys of the same shape: each needs its own set
-        states, keys, seen, seen_rem = [], [], set(), set()
+        states, keys, seen, seen_rem, zero = [], [], set(), set(), []
         for md in self.modes:
             for v in self.tr.paths_from(alloc, md, self.radius):
                 for opt in (self.options(v) if self.tr.nodes[v].get('attr') else (None,)):
@@ -530,6 +623,9 @@ class Plan(search2.Search2):
                     if k in seen:
                         continue
                     seen.add(k)
+                    if k in self.zero_keys:
+                        zero.append((k, v, md))
+                        continue
                     a = dict(alloc)
                     a[v] = md
                     at = dict(attrs)
@@ -553,20 +649,24 @@ class Plan(search2.Search2):
         for (kind, k), r in zip(keys, self.evaluate(states)):
             eff = (self.value(r) - cv, search2.vadd(O.con_vector(r, self.kind), cvec, -1))
             (self.addv if kind == 'add' else self.remv)[k] = eff
+            if kind == 'add':
+                self.note_zero(k)
+        self.check_zero(alloc, attrs, cv, cvec, zero)
 
     def model(self, alloc, attrs, cur, step=None):
         add = lambda i, md, o: self.addv.get(self.add_key(i, md, o))  # noqa: E731
         return plan_model(self.tr, alloc, attrs, self.value(cur), O.con_vector(cur, self.kind), self.limits,
                           self.pool_limits, self.modes, self.pinned, add,
                           lambda i: self.rem_eff(i, alloc, attrs), step or self.step, self.radius,
-                          budget=(self.budget_alloc, self.budget_attrs, self.max_edits), penalty=self.plan_penalty)
+                          budget=(self.budget_alloc, self.budget_attrs, self.max_edits), penalty=self.plan_penalty,
+                          reach=self.reach)
 
     def solutions_of(self, model, meta, alloc, attrs, cv, k=None):
         """[(predicted value, alloc, attrs, info, x)] of the model's next solutions, best first (by the model's
         objective, which marks down missed constraints; the predicted value leaves that out); no PoB evaluation. The
         solver's time goes to timing['solver']."""
         t = time.time()
-        sols = plans(self.tr, model, meta, k or self.solutions, self.solve_seconds)
+        sols = plans(self.tr, model, meta, k or self.solutions, self.solve_seconds, solver=self.solver)
         self.clock('solver', t)
         out = []
         slack = [r[4] for r in meta['con_rows'] if r[4] is not None]
@@ -600,7 +700,9 @@ class Plan(search2.Search2):
         or None. When a plan PoB finds better than every allowed one misses a constraint, the rows it misses are
         corrected by what PoB measured (tighten) and the model gives its next plans, up to plan_repairs times. When the
         current tree misses the constraints, as search2's choose: any allowed plan, else the one closest to them if
-        closer than the current tree. The rounds go to plan_log."""
+        closer than the current tree. With lazy, the plans of a round are solved one at a time and the round ends at
+        the first one PoB allows: on p8 the plan the model ranks first was the best allowed one whenever it was
+        allowed, and the 4 plans of a round were often the same plan to PoB. The rounds go to plan_log."""
         e0 = self.evals
         if not measured:
             self.measure(alloc, attrs, cur)
@@ -613,26 +715,38 @@ class Plan(search2.Search2):
         meta['solves'] = 0
         best, closer, rounds = None, None, []
         for rnd in range(1 + self.plan_repairs):
-            cands = self.solutions_of(model, meta, alloc, attrs, cv)
-            good = [c for c in cands if not self.plan_bad(c[1], c[2])]
-            rec, missed, top_missed = [], [], None
-            for (est, a, at, info, x), res in zip(good, self.evaluate([(a, at) for _, a, at, _, _ in good])):
-                v = self.value(res)
-                broken = self.limits.broken(res)
-                rec.append({'predicted': est, 'pob': v, 'broken': broken, 'add': info['add'],
-                            'remove': info['remove']})
-                if broken:
-                    missed.append((x, O.con_vector(res, self.kind)))
-                    top_missed = v if top_missed is None else max(top_missed, v)
-                    if not ok:
-                        sc = self.score(v - cv, O.con_vector(res, self.kind), cv)
-                        if sc > here + 1e-9 and (closer is None or sc > closer[0]):
-                            closer = (sc, (v, a, at, dict(info, closer=True), res))
-                    continue
-                if (not ok or v > cv * (1 + 1e-6)) and (best is None or v > best[0]):
-                    best = (v, a, at, dict(info), res)
-            rounds.append({'plans': len(cands), 'checked': len(good), 'results': rec,
-                           'bad': [self.plan_bad(c[1], c[2]) for c in cands if self.plan_bad(c[1], c[2])]})
+            rec, missed, top_missed, n_plans, checked, bad = [], [], None, 0, 0, []
+            left = self.solutions
+            while left > 0:
+                # lazy: one plan at a time, until PoB allows one (the next ones are predicted no better)
+                cands = self.solutions_of(model, meta, alloc, attrs, cv, k=1 if self.lazy else left)
+                if not cands:
+                    break
+                left -= len(cands)
+                n_plans += len(cands)
+                good = [c for c in cands if not self.plan_bad(c[1], c[2])]
+                bad += [self.plan_bad(c[1], c[2]) for c in cands if self.plan_bad(c[1], c[2])]
+                checked += len(good)
+                allowed = False
+                for (est, a, at, info, x), res in zip(good, self.evaluate([(a, at) for _, a, at, _, _ in good])):
+                    v = self.value(res)
+                    broken = self.limits.broken(res)
+                    rec.append({'predicted': est, 'pob': v, 'broken': broken, 'add': info['add'],
+                                'remove': info['remove']})
+                    if broken:
+                        missed.append((x, O.con_vector(res, self.kind)))
+                        top_missed = v if top_missed is None else max(top_missed, v)
+                        if not ok:
+                            sc = self.score(v - cv, O.con_vector(res, self.kind), cv)
+                            if sc > here + 1e-9 and (closer is None or sc > closer[0]):
+                                closer = (sc, (v, a, at, dict(info, closer=True), res))
+                        continue
+                    allowed = True
+                    if (not ok or v > cv * (1 + 1e-6)) and (best is None or v > best[0]):
+                        best = (v, a, at, dict(info), res)
+                if not self.lazy or allowed:
+                    break
+            rounds.append({'plans': n_plans, 'checked': checked, 'results': rec, 'bad': bad})
             if not missed or top_missed <= (best[0] if best else cv) or rnd == self.plan_repairs:
                 break
             if not tighten(model, meta, missed):

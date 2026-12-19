@@ -45,6 +45,8 @@ result becomes the best. The number of changes is random in `shake`, or with `vn
 starts at the low end, grows by one after each restart that finds nothing better (up to 9) and goes back after one that
 does. The evaluation cache and the node values are kept
 across restarts, so a restart costs far less than the first search.
+With `skip_zero`, the add keys once measured to change nothing at all are measured together, a pool at a time, and
+alone only when their group changes something (check_zero).
 """
 import random
 import time
@@ -63,7 +65,7 @@ class Search2(Search):
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
                  seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None, repool=False,
-                 bridge=False, strip=False, strip_shakes=3):
+                 bridge=False, strip=False, strip_shakes=3, skip_zero=False):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                          pool_limits, log, start, budget_from, keystones, cache, gems, limits, pins)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
@@ -77,6 +79,8 @@ class Search2(Search):
         self.repool_on = repool
         self.bridge_on = bridge
         self.strip_on, self.strip_shakes = strip, strip_shakes
+        self.skip_zero = skip_zero
+        self.zero_keys = set()              # with skip_zero: add keys once measured to change nothing at all
         self.repv = {}                      # (removal key, weapon set) -> effect of moving the node into that set
         self.node_eff = {}                  # node -> removal effect estimate for nodes added since the last refresh
         self.zero_vec = {k: 0.0 for k in O.con_vector(self.base, kind)}
@@ -113,7 +117,7 @@ class Search2(Search):
             self.addv, self.remv, self.node_eff, self.repv = {}, {}, {}, {}
             self.rounds['refresh'] += 1
         cv, cvec = self.value(cur), O.con_vector(cur, self.kind)
-        states, keys = [], []
+        states, keys, zero = [], [], []
         seen_add, seen_rem = set(self.addv), set(self.remv)
         for m, paths in self.near(alloc).items():
             for v in paths:
@@ -122,6 +126,9 @@ class Search2(Search):
                     if k in seen_add:
                         continue
                     seen_add.add(k)
+                    if k in self.zero_keys:
+                        zero.append((k, v, m))
+                        continue
                     a = dict(alloc)
                     a[v] = m
                     at = dict(attrs)
@@ -154,6 +161,53 @@ class Search2(Search):
         dicts = {'add': self.addv, 'rem': self.remv, 'rep': self.repv}
         for (kind, k), r in zip(keys, self.evaluate(states)):
             dicts[kind][k] = (self.value(r) - cv, vadd(O.con_vector(r, self.kind), cvec, -1))
+            if kind == 'add':
+                self.note_zero(k)
+        self.check_zero(alloc, attrs, cv, cvec, zero)
+
+    @staticmethod
+    def nothing(eff):
+        return eff[0] == 0.0 and all(x == 0.0 for x in eff[1].values())
+
+    def note_zero(self, k):
+        """With skip_zero, remember an add key whose effect was measured exactly nothing (PoB gave the same numbers
+        with the node as without): later it is checked with the others like it (check_zero) instead of alone. On p8
+        76% of the add keys in a planning step's reach were such keys."""
+        if self.skip_zero and self.nothing(self.addv[k]):
+            self.zero_keys.add(k)
+
+    def check_zero(self, alloc, attrs, cv, cvec, pend):
+        """The add keys pend [(key, node, mode)], once measured to change nothing, at this tree: all their nodes of a
+        pool go on the tree at once, one evaluation; a group that changes nothing keeps its keys at nothing, any other
+        is split in halves and checked again, down to single keys, which take their own effect (and leave zero_keys
+        when it is not nothing). A key that was nothing does not stay so: on p6, conditional notables (spell damage
+        while skills cost life, cold damage) gained their value once other nodes were taken, and taking them as
+        nothing lost 4.5 points of the result. Only an exact cancellation inside a group could still hide one."""
+        by_mode = {}
+        for item in pend:
+            by_mode.setdefault(item[2], []).append(item)
+        groups = [by_mode[m] for m in sorted(by_mode)]
+        while groups:
+            states = []
+            for g in groups:
+                a = dict(alloc)
+                for _, v, m in g:
+                    a[v] = m
+                states.append((a, attrs))
+            split = []
+            for g, r in zip(groups, self.evaluate(states)):
+                eff = (self.value(r) - cv, vadd(O.con_vector(r, self.kind), cvec, -1))
+                if len(g) == 1:
+                    self.addv[g[0][0]] = eff
+                    if not self.nothing(eff):
+                        self.zero_keys.discard(g[0][0])
+                elif self.nothing(eff):
+                    for k, _, _ in g:
+                        self.addv[k] = (eff[0], dict(eff[1]))
+                else:
+                    h = len(g) // 2
+                    split += [g[:h], g[h:]]
+            groups = split
 
     def add_eff(self, i, mode, attr=None):
         return self.addv.get(self.add_key(i, mode, attr), (0.0, self.zero_vec))

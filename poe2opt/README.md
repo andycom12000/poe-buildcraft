@@ -36,7 +36,7 @@
 | `fixtures.py` | 從多頁的攻略檔切出單頁測資、補昇華點、把指定技能改成只勾第 2 組、打開 Config 的勾選項；`compare` 把幾個結果加成新的天賦頁，方便在 PoB 裡切換比較 |
 | `objective.py` | 目標函數（`sum`：PoB 的 DPS 直接相加；`orb`：Orb of Storms 的球循環模型）和限制條件（EHP、屬性需求、精魂、抗性、法力） |
 | `search.py` | 搜尋共用的部分（經 worker pool 評估並快取、限制條件、釘住的點、退點預算）和第一版搜尋 v1：每步逐一用 PoB 評估路徑加退點 |
-| `search2.py` | 第二版搜尋 v2（預設）：每個 modKey 只用 PoB 評估一次單點效果，用加總估計大量改動，PoB 只驗證估計最好的幾個；估計會違反限制條件的改動加一條修復路徑；局部最佳後從最好的樹打亂幾處（含換 pool）重新搜尋 |
+| `search2.py` | 第二版搜尋 v2（預設）：每個 modKey 只用 PoB 評估一次單點效果，用加總估計大量改動，PoB 只驗證估計最好的幾個；估計會違反限制條件的改動加一條修復路徑；局部最佳後從最好的樹打亂幾處（含換 pool）重新搜尋；`skip_zero` 時，量過完全沒效果的點之後同一個 pool 一起量一次，有變化才拆開量 |
 | `optimize.py` | 在退點預算內搜尋更好的天賦樹（`--algo v2\|v1`、`--restarts`）；結果寫回 build 檔、PoB 重新載入比對、跑 lint |
 | `curve.py` | DPS–EHP 取捨曲線：同一個搜尋在幾個 EHP 下限（預設 100/95/90/85%）各跑一次，共用評估快取，每一點從上一點的結果出發；每棵樹都 lint、重新載入，合成一個每點一頁的 build 檔 |
 | `keystones.py` | 搜尋的外圈：維持原本的 keystone、拿掉一個、加上一個附近的 keystone，每個情境各跑一次搜尋並排在一起比較；不替使用者挑 keystone，列出每個 keystone 的原文讓使用者判斷 PoB 算不到的代價；`--jobs`（預設 3）個情境同時在同一個 worker pool 上跑，結果和一個一個跑相同 |
@@ -51,7 +51,7 @@
 | `suite.py` | 固定的量測基準（roadmap M）：測資 × 從 build／從骨架 × seed，一個指令跑完、輸出一張表；測資清單放在測資資料夾的 `suite.json`；兩種以上做法時每格附 `compare.py` 的判定；有其他 luajit 程序時時間只當參考；每格最好的樹寫檔、lint、重新載入 |
 | `gems.py` | 換 DPS 技能的輔助寶石（roadmap C1），天賦樹和裝備不動：一格換一格，每輪用 PoB 評估每格 × 每個候選，再把增益疊上去、每次都由 PoB 確認；限制條件和天賦樹相同。PoB 量不到價值的寶石（拿掉不掉分、也不更靠近限制）和有 PoB 跳過的機制的寶石（如 Unleash）釘住；會讀 build 裡被隱藏的 Config 的寶石（如 Rising Tempest）預設不放，只列出單獨放進去的增益。輸出每組換掉和換上的寶石原文、單獨換這組的增益、法力前後；結果寫檔、PoB 重新載入，每個欄位都要相同 |
 | `alternate.py` | 天賦樹和輔助寶石輪流（roadmap C2）：先只搜天賦樹（和 search2 相同），再換寶石、再搜樹……到兩邊都不變；每一步都要更好才接受。限制條件和釘住的點、寶石，每一輪都用 build 本身的。`suite.py --methods search2,c2,seq` 比較：`seq` 是對照組，樹多做重啟、寶石換一次 |
-| `plan.py` | ILP 規劃層（roadmap I，實驗中）：search2 的局部搜尋卡住時，重新量半徑內每個點的單點價值，建 0/1 整數規劃（log 估計、限制相加、一步最多退加 `step` 點、每個點要有離起點更近的已選鄰點），用 scipy 的 HiGHS 求出幾個方案，PoB 算過取最好的合格改進；方案缺限制時照 PoB 的量測收緊再解。需要 scipy。指令列：從一棵樹規劃一步，和 search2 的一輪局部搜尋比較。`suite.py --methods search2,ilp` 跑完整比較 |
+| `plan.py` | ILP 規劃層（roadmap I，實驗中）：search2 的局部搜尋卡住時，重新量半徑內每個點的單點價值，建 0/1 整數規劃（log 估計、限制相加、一步最多退加 `step` 點、每個點要有離起點更近的已選鄰點），用 scipy 的 HiGHS 求出幾個方案，PoB 算過取最好的合格改進；方案缺限制時照 PoB 的量測收緊再解。需要 scipy；`solver='highs'` 另外需要 highspy（較新的 HiGHS，p8 的模型快 1.7 倍）。加速開關（`suite.py` 的 `ilpstf`）：`reach` 拿掉沒有更遠的點需要的過路點（最佳值不變）、`lazy` 方案一個一個解到 PoB 認可為止，加上 search2 的 `skip_zero`。指令列：從一棵樹規劃一步，和 search2 的一輪局部搜尋比較。`suite.py --methods search2,ilp` 跑完整比較 |
 | `limits.py` | 絕對限制設定（roadmap L）：`write` 把 build 的相對限制（EHP、屬性缺口、精魂、抗性、淨魔力／生命）寫成可以手動改的 JSON，取整時讓 build 留在合格範圍內；`check` 列出每個 build 在檔案上的每條限制和合不合格。`alternate.py`、`budget.py`、`gems.py`、`plan.py` 用 `--limits FILE` 取代 build 的相對限制 |
 | `deliver.py` | 把檔案放進使用者的 PoB2 Builds：名字要 `bc_` 開頭、已有同名檔就另存 `_v2`、`_v3`、內容只能 ASCII；每次都記在 `<work>/delivered.tsv` |
 

@@ -31,6 +31,9 @@ seeds):
             of route instead of shaking, tree.kicks, and keeps the best)
   ilpst     ilpbr whose odd restarts take turns: every change of route, then the best tree stripped back to its
             skeleton and grown again with shakes of its own (search2's strip)
+  ilpstf    ilpst, faster: the newer HiGHS of highspy (plan.solve), the model without travel nodes nothing further
+            out needs (plan.reach_prune), plans solved one at a time until PoB allows one (Plan lazy), and add keys
+            once measured to change nothing measured together (search2 skip_zero, check_zero)
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
@@ -105,8 +108,13 @@ def run_ilp_strip(ctx, start, seed, a):
     return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True)
 
 
+def run_ilp_strip_fast(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, solver='highs', reach=True, lazy=True,
+                   skip_zero=True)
+
+
 METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
-           'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip}
+           'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpstf': run_ilp_strip_fast}
 
 
 def gem_edits(info, changes):
