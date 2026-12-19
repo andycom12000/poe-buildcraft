@@ -664,6 +664,67 @@ class Strip(unittest.TestCase):
         self.assertEqual(len(trail), 2)
 
 
+class Forks(unittest.TestCase):
+    """forks: the first local search and restart 1's kicks run once, the rest once per seed, the best is kept."""
+    def search(self, **kw):
+        s = KickSearch().make(bridge=True, strip=True, restarts=4, **kw)
+        draws = []
+        # every shake records the size it was given and one draw of the generator it was given, and shakes nothing
+        s.shake = lambda alloc, attrs, k, rng: draws.append((k, rng.random()))
+        return s, s.run(), draws
+
+    def test_off_by_default(self):
+        s, _, _ = self.search()
+        self.assertIsNone(s.fork_log)
+        self.assertEqual(s.rounds['kick'], 1)
+
+    def test_each_branch_is_the_run_with_its_seed(self):
+        for kw in ({}, {'skip_zero': True}):
+            with self.subTest(**kw):
+                self.branches_are_runs(**kw)
+
+    def branches_are_runs(self, **kw):
+        alone = {sd: self.search(seed=sd, **kw) for sd in (1, 2, 3)}
+        s, (alloc, attrs, steps), draws = self.search(forks=[1, 2, 3], **kw)
+        # the generators line up: the branches draw what the runs alone drew after restart 1's kicks
+        self.assertEqual(draws, alone[1][2] + alone[2][2] + alone[3][2])
+        self.assertEqual([b['seed'] for b in s.fork_log], [1, 2, 3])
+        for b in s.fork_log:
+            a, (aa, aat, _), _ = alone[b['seed']]
+            self.assertEqual(b['final'], a.value(a.evaluate([(aa, aat)])[0]))
+            self.assertEqual(b['edits'], a.edits(aa, aat))
+        # the first branch starts where a run alone would be after restart 1: same evaluations
+        self.assertEqual(s.prefix['evals'] + s.fork_log[0]['evals'], alone[1][0].evals)
+        best = max(alone.values(), key=lambda x: x[0].value(x[0].evaluate([x[1][:2]])[0]))
+        self.assertEqual(sorted(alloc.items()), sorted(best[1][0].items()))
+
+    def test_the_kicks_run_once(self):
+        s, _, _ = self.search(forks=[1, 2, 3])
+        # restart 1 kicks (once, before the branches), restart 3 strips (once per branch)
+        self.assertEqual((s.rounds['kick'], s.rounds['strip']), (1, 3))
+
+    def test_every_branch_starts_from_the_same_node_values(self):
+        s = KickSearch().make(bridge=True, strip=True, restarts=4, forks=[1, 2], skip_zero=True)
+        seen, loop = [], s.restarts_from
+
+        def spy(best, steps, first):
+            seen.append(tuple(type(d)(d) for d in (s.addv, s.remv, s.repv, s.node_eff, s.zero_keys)))
+            got = loop(best, steps, first)
+            s.addv[('junk',)] = (1.0, {})       # what a branch leaves must not reach the next one
+            s.remv.clear()
+            s.zero_keys.add(('junk',))
+            return got
+        s.restarts_from = spy
+        s.run()
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(seen[0][4])             # skip_zero has keys to carry
+        self.assertEqual(seen[0], seen[1])
+
+    def test_branch_seeds(self):
+        self.assertEqual(suite.fork_seeds(1, 3), [1, 2, 3])
+        self.assertEqual(suite.fork_seeds(2, 3), [4, 5, 6])
+
+
 class KickSearch:
     def make(self, **kw):
         base = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}

@@ -32,6 +32,11 @@ ascendancy, pinned nodes and the paths joining them) and grown again, bridge mov
 `strip_shakes` shakes, each from the line's own best: on p7 the tree first grown back was worse than the one stripped
 and only a shake after it gained, so it must not be judged against the best at once. The line's best counts if it
 meets the constraints. With both, the odd restarts take turns: kick, strip, kick ...
+With `forks` (a list of seeds), the part no seed changes runs once: the first local search and, when restart 1 kicks,
+its kicks (they draw nothing). The rest runs once per seed, from the same tree and node values, with a generator of
+that seed that first draws what restart 1 drew: each branch is the run with that seed (node values and skip_zero's
+keys are copied back before each), and the best branch (allowed first, then value; the first of equals) is the result. The evaluation cache is shared, so a later branch may cost less
+than its run alone. `prefix` and `fork_log` record the shared part and each branch.
 A grow move whose estimate misses a constraint (the best `repair_top` of those per pool) gets up to `repairs` repairs:
 the path of up to `repair_len` nodes, from any pool and refunded there, that improves the estimate most; so a node that
 costs mana can come with a node that gives it back.
@@ -56,6 +61,9 @@ import objective as O
 from search import POOL_KEYS, Search
 
 
+NOT_RUN = object()     # restarts_from: restart 1's kick has not run yet
+
+
 def vadd(a, b, sign=1):
     return {k: a[k] + sign * b.get(k, 0) for k in a}
 
@@ -65,7 +73,7 @@ class Search2(Search):
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
                  seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None, repool=False,
-                 bridge=False, strip=False, strip_shakes=3, skip_zero=False):
+                 bridge=False, strip=False, strip_shakes=3, forks=None, skip_zero=False):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                          pool_limits, log, start, budget_from, keystones, cache, gems, limits, pins)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
@@ -79,6 +87,8 @@ class Search2(Search):
         self.repool_on = repool
         self.bridge_on = bridge
         self.strip_on, self.strip_shakes = strip, strip_shakes
+        self.forks = list(forks) if forks else None
+        self.prefix, self.fork_log = None, None     # with forks: what ran once, and each seed's branch
         self.skip_zero = skip_zero
         self.zero_keys = set()              # with skip_zero: add keys once measured to change nothing at all
         self.repv = {}                      # (removal key, weapon set) -> effect of moving the node into that set
@@ -833,14 +843,52 @@ class Search2(Search):
                 info['move'], info['value'], (info['value'] / self.base_value - 1) * 100, info['edits'],
                 {k: info[k] for k in ('mode', 'add', 'remove', 'repool', 'bridge', 'attr', 'to') if k in info},
                 self.evals))
-        k = self.shake_size[0]
+        if self.forks:
+            return self.fork(best, steps, t0)
+        best, steps = self.restarts_from(best, steps, NOT_RUN)
+        return best[0], best[1], steps
+
+    def how(self, r):
+        """What restart r does instead of a shake: 'kick', 'strip' or None (the module's note on bridge and strip)."""
         odd = (['kick'] if self.bridge_on else []) + (['strip'] if self.strip_on else [])
+        return odd[(r - 1) // 2 % len(odd)] if odd and r % 2 else None
+
+    def fork(self, best, steps, t0):
+        """With forks: restart 1's kicks once, then restarts_from once per seed from the same tree and node values
+        (the module's note on forks). The best branch's (alloc, attrs, steps)."""
+        first = self.kick(best[0], best[1], 1) if self.restarts and self.how(1) == 'kick' else NOT_RUN
+        self.prefix = {'value': self.value(best[2]), 'evals': self.evals, 'seconds': round(time.time() - t0, 1),
+                       'kick': self.value(first[0][2]) if first is not NOT_RUN and first else None}
+        saved = (self.addv, self.remv, self.repv, self.node_eff, self.zero_keys)
+        out, self.fork_log = None, []
+        for seed in self.forks:
+            # each branch gets copies: what one branch measures (zero_keys too) must not reach the next
+            self.addv, self.remv, self.repv, self.node_eff, self.zero_keys = (type(d)(d) for d in saved)
+            self.rng = random.Random(seed)
+            e0, t1 = self.evals, time.time()
+            got, trail = self.restarts_from(best, list(steps), first)
+            ok, v = not self.limits.broken(got[2]), self.value(got[2])
+            self.fork_log.append({'seed': seed, 'final': v, 'allowed': ok, 'edits': self.edits(got[0], got[1]),
+                                  'evals': self.evals - e0, 'seconds': round(time.time() - t1, 1)})
+            self.log('branch seed %d: %.0f (%+.2f%%)%s  [%d evals]' % (
+                seed, v, (v / self.base_value - 1) * 100, '' if ok else ' (breaks a constraint)', self.evals))
+            if out is None or (ok, v) > out[0]:
+                out = ((ok, v), got, trail)
+        return out[1][0], out[1][1], out[2]
+
+    def restarts_from(self, best, steps, first):
+        """Restarts 1 .. restarts from the best tree (iterated local search, the module's note); `first` is restart
+        1's kick when it has run already (fork), else NOT_RUN. Steps taken are appended to steps. (best, steps)"""
+        k = self.shake_size[0]
         for r in range(1, self.restarts + 1):
             self.rounds['restart'] += 1
             if not self.vns:
                 k = self.rng.randint(*self.shake_size)
-            how = odd[(r - 1) // 2 % len(odd)] if odd and r % 2 else None
-            kicked = self.kick(best[0], best[1], r) if how == 'kick' else None
+            how = self.how(r)
+            if r == 1 and first is not NOT_RUN:
+                kicked = first
+            else:
+                kicked = self.kick(best[0], best[1], r) if how == 'kick' else None
             stripped = self.strip_line(best[0], best[1], r) if how == 'strip' else None
             if kicked:
                 got, trail, _ = kicked
@@ -870,4 +918,4 @@ class Search2(Search):
                 k = self.shake_size[0]
             elif self.vns:
                 k = min(k + 1, self.vns_max)
-        return best[0], best[1], steps
+        return best, steps
