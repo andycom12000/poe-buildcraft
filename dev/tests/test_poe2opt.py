@@ -21,6 +21,7 @@ import limits as LF  # noqa: E402
 import linearity  # noqa: E402
 import lint  # noqa: E402
 import objective as O  # noqa: E402
+import optimize  # noqa: E402
 import plan  # noqa: E402
 import search  # noqa: E402
 import search2  # noqa: E402
@@ -994,6 +995,39 @@ class Suite(unittest.TestCase):
     def test_shake_follows_the_budget(self):
         self.assertEqual(suite.shake_for(10), (3, 6))
         self.assertEqual(suite.shake_for(suite.UNLIMITED), (12, 24))
+
+
+class OptimizeSeeds(unittest.TestCase):
+    def test_seeds(self):
+        self.assertEqual(optimize.parse_seeds('1'), [1])
+        self.assertEqual(optimize.parse_seeds(' 1, 2 ,3'), [1, 2, 3])
+        for bad in ('', '1,1', '0', 'x'):
+            with self.assertRaises(SystemExit):
+                optimize.parse_seeds(bad)
+
+    def test_one_seed_by_default_as_before(self):
+        # seed 1, the default, passes nothing: the search's own default, the search as it ran before --seeds
+        self.assertEqual(optimize.search_kw('v2', 6, False, [1]), {'restarts': 6, 'keystones': False})
+        self.assertEqual(optimize.search_kw('v1', 6, True, [1]), {'keystones': True})
+        self.assertEqual(optimize.search_kw('v2', 6, False, [2]), {'restarts': 6, 'keystones': False, 'seed': 2})
+
+    def test_several_seeds_fork(self):
+        self.assertEqual(optimize.search_kw('v2', 6, False, [1, 2, 3]),
+                         {'restarts': 6, 'keystones': False, 'forks': [1, 2, 3]})
+        with self.assertRaises(SystemExit):
+            optimize.search_kw('v1', 6, False, [1, 2])          # v1 has no restarts to fork
+
+    def test_the_report_names_the_branch_kept(self):
+        s = KickSearch().make(bridge=True, strip=True, restarts=4, forks=[1, 2, 3])
+        alloc, attrs, _ = s.run()
+        final = s.evaluate([(alloc, attrs)])[0]
+        rep = optimize.fork_report(s)
+        self.assertEqual([b['seed'] for b in rep['branches']], [1, 2, 3])
+        kept = [b for b in rep['branches'] if b['seed'] == rep['chosen']][0]
+        self.assertEqual(kept['final'], s.value(final))
+        # several equal branches: the first, as search2 keeps it
+        self.assertEqual(rep['chosen'], 1)
+        self.assertIsNone(optimize.fork_report(KickSearch().make(bridge=True, restarts=1)))
 
 
 GEM_XML = ('<PathOfBuilding2><Skills activeSkillSet="1"><SkillSet id="1">'
