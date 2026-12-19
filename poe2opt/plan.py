@@ -42,6 +42,12 @@ With `early` (with lazy and the highs solver, at a tree that meets the constrain
 node's best solution once the root is done, and stops there when PoB allows it and it is better than the tree: the
 solver had usually found the best plan at the root (27 of 30 p8 models) and spent the rest proving it (p6: 2 s to
 find, 17 s to prove). A plan PoB does not take costs the solve as before.
+With `dedupe` (with lazy), a plan PoB finds missing a constraint is followed, for the rest of its round, by a cut on
+its changes that gain or lose (change_effect): the next plans of the round must gain differently, not the same way
+with other nodes for the constraints. About a third of the plans of a round had been the same plan to PoB (same value,
+same verdict) through other nodes worth nothing to the objective: points for EHP, mana or attributes spent elsewhere,
+or another of several equal attribute nodes switched. Before a repair round (tighten) those cuts are lifted. Equal
+attribute switches are also made in one order (attr_order).
 
 usage (stages 1 and 2 of the roadmap: how much the linear model thinks is left, what PoB says of its plans, and one
 planning step against search2's local search from the same tree):
@@ -110,7 +116,7 @@ class Model:
 
 
 def plan_model(tr, alloc, attrs, cur_value, cvec, limits, pool_limits, modes, pinned, add_eff, rem_eff, step,
-               radius, budget=None, penalty=2.0, reach=False):
+               radius, budget=None, penalty=2.0, reach=False, sym=False):
     """(Model, meta) of the planning step at the tree (alloc, attrs).
 
     add_eff(i, mode, attr) -> (objective change, con_vector change) of adding node i alone, or None when not measured
@@ -172,6 +178,9 @@ def plan_model(tr, alloc, attrs, cur_value, cvec, limits, pool_limits, modes, pi
     for i, vs in by_node.items():
         if len(vs) > 1:
             m.row({v: 1 for v in vs}, hi=1)
+    if sym:
+        for row in attr_order(tr, m, states, by_node, vec_coef, pinned, budget):
+            m.row(row, hi=1)
 
     # constraints on the con_vector, added up
     def expr(fields):
@@ -257,6 +266,47 @@ def plan_model(tr, alloc, attrs, cur_value, cvec, limits, pool_limits, modes, pi
             'layers': sorted(set(modes) | {0}), 'const_vec': const_vec, 'soft': soft, 'vec_coef': vec_coef,
             'con_rows': con_rows}
     return m, meta
+
+
+def attr_order(tr, m, states, by_node, vec_coef, pinned, budget):
+    """Rows that leave one of each set of equal attribute switches: allocated attribute nodes alike in every state
+    (mode, attribute, effects, which state the build had) can trade their switches, and the solver would offer each
+    trade as another plan. In each group, sorted by node, a node switches only when no node before it stays as it
+    is (a removed node does not count: removals are not alike, their neighbours differ). Rows {v: 1}, hi 1."""
+    def sig(v):
+        return round(m.c[v], 12), tuple(sorted((f, round(y, 9)) for f, y in vec_coef[v].items() if y))
+    b_alloc, b_attrs = (budget[0], budget[1]) if budget is not None else ({}, {})
+    groups = {}
+    for i, vs in sorted(by_node.items()):
+        cur = [v for v in vs if states[v][3]]
+        other = [v for v in vs if not states[v][3]]
+        if not tr.nodes[i].get('attr') or i in pinned or not cur or not other or m.lb[cur[0]] >= 1:
+            continue
+        md, at = states[cur[0]][1], states[cur[0]][2]
+        built = b_attrs.get(i) if b_alloc.get(i) == md else None
+        key = (md, at, built, sig(cur[0]), tuple(sorted((states[v][2], sig(v)) for v in other)))
+        groups.setdefault(key, []).append((cur[0], other))
+    rows = []
+    for g in groups.values():
+        for a in range(len(g)):
+            for b in range(a + 1, len(g)):
+                row = {g[a][0]: 1}
+                for v in g[b][1]:
+                    row[v] = 1
+                rows.append(row)
+    return rows
+
+
+def change_effect(model, meta, i, x):
+    """(objective change, con_vector change) of node i's change in the solution x."""
+    d, vec = 0.0, {}
+    for v in meta['by_node'][i]:
+        dx = (1 if x[v] > 0.5 else 0) - (1 if meta['states'][v][3] else 0)
+        if dx:
+            d += model.c[v] * dx
+            for f, y in meta['vec_coef'][v].items():
+                vec[f] = vec.get(f, 0.0) + y * dx
+    return d, vec
 
 
 HELPS = {'TotalEHP': 1, 'Str': 1, 'Dex': 1, 'Int': 1, 'ReqStr': -1, 'ReqDex': -1, 'ReqInt': -1, 'SpiritUnreserved': 1,
@@ -592,24 +642,36 @@ def plans(tr, model, meta, k, seconds=30.0, solver='scipy', early=None):
         if not ch:
             break
         out.append((model.objective(x), x))
-        # per changed node: added (any of its new states) or gone (its current state off); the sum over the changed
-        # nodes of those indicators <= n - differ(n)
-        nodes = {}
-        for v in ch:
-            i, _, _, current = meta['states'][v]
-            cur_v = [w for w in meta['by_node'][i] if meta['states'][w][3]]
-            nodes[i] = ('gone', cur_v[0]) if cur_v and x[cur_v[0]] < 0.5 else ('added', None)
-        coefs, const = {}, 0
-        for i, (kind, cv) in nodes.items():
-            if kind == 'gone':
-                coefs[cv] = coefs.get(cv, 0) - 1
-                const += 1
-            else:
-                for w in meta['by_node'][i]:
-                    if not meta['states'][w][3]:
-                        coefs[w] = coefs.get(w, 0) + 1
-        model.row(coefs, hi=len(nodes) - differ(len(nodes)) - const)
+        no_good(model, meta, x)
     return out
+
+
+def no_good(model, meta, x, only=None):
+    """Add the cut that the next solutions differ from x in differ(n) of its n changed nodes (only: of those of its
+    changed nodes in it). Returns the row's index, or None when there is nothing to cut."""
+    # per changed node: added (any of its new states) or gone (its current state off); the sum over the changed
+    # nodes of those indicators <= n - differ(n)
+    nodes = {}
+    for v in changes(meta, x):
+        i = meta['states'][v][0]
+        if only is not None and i not in only:
+            continue
+        cur_v = [w for w in meta['by_node'][i] if meta['states'][w][3]]
+        nodes[i] = ('gone', cur_v[0]) if cur_v and x[cur_v[0]] < 0.5 else ('added', None)
+    if not nodes:
+        return None
+    coefs, const = {}, 0
+    for i, (kind, cv) in nodes.items():
+        if kind == 'gone':
+            coefs[cv] = coefs.get(cv, 0) - 1
+            const += 1
+        else:
+            for w in meta['by_node'][i]:
+                if not meta['states'][w][3]:
+                    coefs[w] = coefs.get(w, 0) + 1
+    k = len(model.rows)
+    model.row(coefs, hi=len(nodes) - differ(len(nodes)) - const)
+    return k if len(model.rows) > k else None
 
 
 def tighten(model, meta, results):
@@ -635,13 +697,13 @@ def tighten(model, meta, results):
 class Plan(search2.Search2):
     """search2 with a planning step when the local search is stuck (module docstring)."""
     def __init__(self, *args, step=10, radius=10, solutions=4, solve_seconds=30.0, plan_penalty=2.0, plan_repairs=2,
-                 solver='scipy', reach=False, lazy=False, memo=False, early=False, **kw):
+                 solver='scipy', reach=False, lazy=False, memo=False, early=False, dedupe=False, **kw):
         super().__init__(*args, **kw)
         self.step, self.radius, self.solutions = step, radius, solutions
         self.solve_seconds, self.plan_penalty, self.plan_repairs = solve_seconds, plan_penalty, plan_repairs
         self.solver, self.reach, self.lazy = solver, reach, lazy
         self.memo, self.memo_steps = memo, {}   # with memo: (tree key, step) -> (answer, node values, plan_log entry)
-        self.early = early
+        self.early, self.dedupe = early, dedupe
         self.plan_log = []          # per planning step: plans, PoB's verdicts, solver seconds, evaluations
         self.timing.setdefault('solver', 0.0)
 
@@ -696,7 +758,7 @@ class Plan(search2.Search2):
                           self.pool_limits, self.modes, self.pinned, add,
                           lambda i: self.rem_eff(i, alloc, attrs), step or self.step, self.radius,
                           budget=(self.budget_alloc, self.budget_attrs, self.max_edits), penalty=self.plan_penalty,
-                          reach=self.reach)
+                          reach=self.reach, sym=self.dedupe)
 
     def solutions_of(self, model, meta, alloc, attrs, cv, k=None, early=None):
         """[(predicted value, alloc, attrs, info, x)] of the model's next solutions, best first (by the model's
@@ -770,7 +832,7 @@ class Plan(search2.Search2):
             return took
         best, closer, rounds = None, None, []
         for rnd in range(1 + self.plan_repairs):
-            rec, missed, top_missed, n_plans, checked, bad = [], [], None, 0, 0, []
+            rec, missed, top_missed, n_plans, checked, bad, held = [], [], None, 0, 0, [], []
             left = self.solutions
             while left > 0:
                 # lazy: one plan at a time, until PoB allows one (the next ones are predicted no better)
@@ -789,6 +851,11 @@ class Plan(search2.Search2):
                     broken = self.limits.broken(res)
                     rec.append({'predicted': est, 'pob': v, 'broken': broken, 'add': info['add'],
                                 'remove': info['remove']})
+                    if broken and self.dedupe and self.lazy:
+                        # the rest of the round: not the same gains with other nodes for the constraints
+                        core = {i for i in {meta['states'][w][0] for w in changes(meta, x)}
+                                if abs(change_effect(model, meta, i, x)[0]) > 1e-12}
+                        held.append(no_good(model, meta, x, only=core) if core else None)
                     if broken:
                         missed.append((x, O.con_vector(res, self.kind)))
                         top_missed = v if top_missed is None else max(top_missed, v)
@@ -805,6 +872,9 @@ class Plan(search2.Search2):
             rounds.append({'plans': n_plans, 'checked': checked, 'results': rec, 'bad': bad})
             if not missed or top_missed <= (best[0] if best else cv) or rnd == self.plan_repairs:
                 break
+            for k in held:
+                if k is not None:                       # tighten may give those gains a way to meet them
+                    model.rows[k] = (model.rows[k][0], model.rows[k][1], INF)
             if not tighten(model, meta, missed):
                 break
         self.last_solves = meta['solves']

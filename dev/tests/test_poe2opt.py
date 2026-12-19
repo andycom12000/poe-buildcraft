@@ -1300,6 +1300,35 @@ class PlanSolve(unittest.TestCase):
         self.assertEqual(asked[-1], False)          # at the end nothing better is left
         self.assertEqual([p['early'] for p in s.plan_log], [1, 0])
 
+    def test_equal_attribute_switches_come_in_one_order(self):
+        #   S1 - a2 - a3: both attribute nodes on Strength, Intelligence worth 1, one switch allowed (step 1)
+        nodes = [node(1, 'ClassStart', [2]),
+                 node(2, linked=[1, 3], attr=True, options=['Strength', 'Dexterity', 'Intelligence']),
+                 node(3, linked=[2], attr=True, options=['Strength', 'Dexterity', 'Intelligence'])]
+        t = T.Tree(nodes, 1)
+        cvec = O.con_vector(PLAN_BASE)
+        zero = {f: 0.0 for f in cvec}
+        alloc, attrs = {1: 0, 2: 0, 3: 0}, {2: 'Strength', 3: 'Strength'}
+        for sym in (False, True):
+            m, meta = plan.plan_model(t, alloc, attrs, 100.0, cvec, PLAN_LIMITS, {'shared': 3}, [0], set(),
+                                      lambda i, md, o: (1.0 if o == 'Intelligence' else 0.0, zero),
+                                      lambda i: (0.0, zero), 1, 2, sym=sym)
+            self.assertEqual(len(plan.attr_order(t, m, meta['states'], meta['by_node'], meta['vec_coef'], set(),
+                                                 None)), 1)
+            if sym:
+                x = plan.plans(t, m, meta, 1)[0][1]
+                self.assertEqual(plan.decode(meta, alloc, attrs, x)[1], {2: 'Intelligence', 3: 'Strength'})
+
+    def test_dedupe_runs_as_without_on_a_small_tree(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        got = []
+        for dd in (False, True):
+            s = plan.Plan(FakePool(base, PLAN_VALUES), t, base, {}, [], 'sum', 1.0, 10, 1, {'shared': 3},
+                          log=lambda *_: None, restarts=0, radius=3, step=2, lazy=True, dedupe=dd)
+            got.append(sorted(s.run()[0]))
+        self.assertEqual(got, [[1, 2, 5, 6]] * 2)
+
 
 if __name__ == '__main__':
     unittest.main()
