@@ -129,6 +129,22 @@ def parse_gap(node):
     return bool(node.get('unknown') or node.get('extra'))
 
 
+def gap_reach(tr, alloc, dist, far):
+    """{node: new nodes to it} for the main-tree nodes PoB parses only in part, within far of alloc. paths_from leaves
+    them out (the search cannot add them): each is one step past its nearest neighbour in alloc or in dist (dist:
+    paths_from's lengths), a keystone not counted (no path goes through one)."""
+    out = {}
+    for i, n in tr.nodes.items():
+        if (i in alloc or i in dist or not parse_gap(n) or tr.is_start(i) or tr.is_asc(i)
+                or n.get('type') not in ('Normal', 'Notable', 'Keystone')):
+            continue
+        near = [0 if v in alloc else dist[v] for v in tr.adj[i]
+                if (v in alloc or v in dist) and tr.nodes[v].get('type') != 'Keystone']
+        if near and min(near) + 1 <= far:
+            out[i] = min(near) + 1
+    return out
+
+
 WHY = ('gap', 'keystone', 'zero')
 
 
@@ -219,6 +235,8 @@ def main():
         blocked, tr.blocked = tr.blocked, set()
         dist = {i: len(p) for i, p in tr.paths_from(base_alloc, 0, a.far).items()}
         tr.blocked = blocked
+        if a.base == 'start':
+            dist.update(gap_reach(tr, base_alloc, dist, a.far))
         cand = [i for i in dist if tr.nodes[i].get('type') in ('Notable', 'Keystone')
                 or (a.base == 'start' and parse_gap(tr.nodes[i])
                     and set(tags('; '.join(tr.nodes[i].get('sd') or []))) & used)]

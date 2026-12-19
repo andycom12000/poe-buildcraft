@@ -272,6 +272,8 @@ def main():
             if case.get('limits'):
                 case_limits = O.Limits.load(os.path.join(cfg['fixtures'], case['limits']), ctx['objective'])
                 ctx['search_kw'] = {'limits': case_limits}
+            print('%s: limits %s' % (case['name'], 'from ' + case['limits'] if case_limits else 'relative to the build'),
+                  flush=True)
             ref = Search(pool, tr, st['alloc'], st['attrs'], groups, ctx['objective'], 1.0, budget, 7, pool_limits,
                          log=lambda *_: None, limits=case_limits)
             ctx['ref'] = ref
@@ -301,6 +303,10 @@ def main():
                         t = time.time()
                         s, alloc, attrs = METHODS[m](bare_ctx if start == 'bare' else ctx,
                                                      {'scratch': sk, 'zero': zero, 'bare': bare}.get(start), seed, a)
+                        if start == 'bare' and not (set(keep) <= s.pinned
+                                                    and (case_limits is None or s.limits is case_limits)):
+                            raise SystemExit('%s %s: the search did not take the keep file\'s pins or the case\'s '
+                                             'limits' % (case['name'], m))
                         final = s.evaluate([(alloc, attrs)])[0]
                         r = {'task': '%s/%s' % (case['name'], start), 'algo': m, 'seed': seed,
                              'final': s.value(final), 'build_value': s.base_value, 'evals': s.evals,

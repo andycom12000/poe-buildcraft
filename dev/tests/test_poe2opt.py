@@ -445,6 +445,14 @@ class BareStart(unittest.TestCase):
         _, at, _ = T.bare_start(T.Tree(nodes, 1), {1: 0, 2: 0, 5: 0, 6: 0}, {2: 'Strength'}, {6: 0}, 'Intelligence')
         self.assertEqual(at, {2: 'Intelligence', 5: 'Intelligence'})
 
+    def test_a_blocked_keystone_and_a_parse_gap_are_joined(self):
+        # the build has neither K6 nor e20 (a parse gap); a search built on it has blocked the keystones it lacks
+        t = tr()
+        t.blocked = {6}
+        alloc, _, left = T.bare_start(t, {1: 0, 2: 0, 3: 0, 10: 0, 11: 0, 12: 0}, {}, {6: 0, 20: 0}, 'x')
+        self.assertEqual((sorted(alloc), left), ([1, 2, 3, 4, 5, 6, 10, 11, 12, 20], []))
+        self.assertEqual(t.blocked, {6})
+
     def test_the_ascendancy_comes_from_the_build(self):
         alloc, _, left = T.bare_start(tr(), {1: 0, 2: 0, 5: 0, 10: 0, 11: 0, 12: 0}, {}, {4: 0}, 'x')
         self.assertEqual((alloc, left), ({1: 0, 2: 0, 3: 0, 4: 0, 10: 0, 11: 0, 12: 0}, []))
@@ -509,6 +517,23 @@ class SuiteSearchArgs(unittest.TestCase):
         _, alloc, _ = suite.run_search2(dict(ctx, search_kw={'pins': ({4}, set())}), None, 1, a)
         self.assertEqual(sorted(alloc), [1, 2, 3, 4])
 
+    def test_a_kept_node_outside_the_build_stays(self):
+        # g8: a parse gap worth nothing, not in the build: the bare start has it and every method keeps it
+        import argparse
+        t = T.Tree(SEARCH_NODES + [node(8, 'Notable', [3], unknown=True)], 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        lim = O.Limits({'groups': [{'TotalEHP': 100}]})
+        ctx = {'pool': FakePool(base, SEARCH_VALUES), 'tr': t, 'alloc': base, 'attrs': {}, 'groups': [],
+               'objective': 'sum', 'budget': 10, 'pool_limits': {'shared': 3},
+               'search_kw': {'pins': ({8}, set()), 'keystones': set(), 'limits': lim}}
+        start = ({1: 0, 2: 0, 3: 0, 8: 0}, {})
+        a = argparse.Namespace(search2_restarts=None, restarts=1, plan_step=2, plan_radius=3, plan_solutions=4,
+                               forks=2)
+        for m in ('search2', 'ilpsf'):
+            s, alloc, _ = suite.METHODS[m](ctx, start, 1, a)
+            self.assertIn(8, alloc, m)
+            self.assertTrue(8 in s.pinned and s.limits is lim, m)
+
 
 class Nomination(unittest.TestCase):
     def row(self, i, typ='Notable', main=('Lightning',), value=0.0, gap=False, dist=3):
@@ -522,6 +547,14 @@ class Nomination(unittest.TestCase):
         got = [(r['id'], why) for r, why in mechanics.nominate(rows, gained)]
         # a gain (4), no mechanic (5) and a small node PoB parses in full (7) are not nominated; specific first
         self.assertEqual(got, [(2, 'gap'), (3, 'keystone'), (1, 'zero'), (6, 'zero')])
+
+    def test_parse_gaps_in_reach(self):
+        # e20 (a parse gap) hangs on c4: paths_from leaves it out; e8 is behind the keystone, which no path goes through
+        t = tr()
+        dist = {i: len(p) for i, p in t.paths_from({1: 0}, 0, 10).items()}
+        self.assertNotIn(20, dist)
+        self.assertEqual(mechanics.gap_reach(t, {1: 0}, dist, 10), {20: 4})
+        self.assertEqual(mechanics.gap_reach(t, {1: 0}, dist, 3), {})
 
     def test_pins_missed(self):
         t = tr()
