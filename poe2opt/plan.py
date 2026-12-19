@@ -57,6 +57,8 @@ planning step against search2's local search from the same tree):
   --start: the active passive page of another file (a search's result) is the tree to plan from; the constraints,
   pins and the edit count stay the build's. --local: also search2's local search from the same tree, alone.
 Writes <work>/<out>.json.
+With the environment variable POE2OPT_DUMP_MODELS set to a folder (any command that plans), every solve's model,
+options and answer is pickled there (dump_solve), to replay the solver without PoB.
 """
 import argparse
 import copy
@@ -613,6 +615,8 @@ def solve_connected(tr, model, meta, seconds=30.0, rounds=60, solver='scipy', ea
         x, status = solve(model, seconds, solver, ask)
         # record only: each solve's seconds and status (a solve the time limit stops depends on the machine)
         meta.setdefault('solve_log', []).append((round(time.time() - t, 3), str(status)))
+        if os.environ.get(DUMP_ENV):
+            dump_solve(os.environ[DUMP_ENV], model, seconds, solver, x, status, time.time() - t)
         if x is None:
             return None, n
         cut = islands(tr, meta, x)
@@ -622,6 +626,23 @@ def solve_connected(tr, model, meta, seconds=30.0, rounds=60, solver='scipy', ea
             for row in connect_cuts(tr, meta, layer, comp):
                 model.row(row, hi=0)
     return None, rounds
+
+
+DUMP_ENV = 'POE2OPT_DUMP_MODELS'     # a folder: every solve's model and answer is pickled there (dump_solve)
+
+
+def dump_solve(folder, model, seconds, solver, x, status, elapsed):
+    """Pickle one solve, for replaying the solver without PoB: the model as it was solved (with the cuts so far), the
+    options, and what came back. One file per solve; the name orders them within a process."""
+    import pickle
+    import threading
+    os.makedirs(folder, exist_ok=True)
+    doc = {'c': list(model.c), 'lb': list(model.lb), 'ub': list(model.ub), 'integer': list(model.integer),
+           'rows': [(dict(cf), lo, hi) for cf, lo, hi in model.rows], 'const': model.const, 'seconds': seconds,
+           'solver': solver, 'gap': GAP, 'presolve': PRESOLVE, 'x': x, 'status': str(status), 'elapsed': elapsed}
+    name = '%d_%d_%d.pkl' % (os.getpid(), time.time_ns(), threading.get_ident())
+    with open(os.path.join(folder, name), 'wb') as f:
+        pickle.dump(doc, f, protocol=pickle.HIGHEST_PROTOCOL)
 
 
 def stopped_by_limit(status):

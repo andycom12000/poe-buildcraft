@@ -45,7 +45,7 @@ seeds; with two or more cells, compare.py's means over all of them too):
             the gap; the root node's plan when PoB takes it (Plan early); in a round, no plan that gains the same
             way as one PoB found missing a constraint (Plan dedupe)
 Each run also records, without changing anything: its planning steps (plan_log: each step's wall seconds, its
-measuring and its solves), the solves a limit stopped (solve_limit_hits: a solve the time limit stops depends on the
+measuring and its solves, each plan's predicted value against PoB's), the solves a limit stopped (solve_limit_hits: a solve the time limit stops depends on the
 machine), the first local search (first_local) and each restart's wall seconds and evaluations (phases). The solver
 seconds (solver_seconds) add up the kick threads, so with kick_threads they can exceed the wall clock.
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
@@ -71,6 +71,15 @@ UNLIMITED = 10 ** 6
 # a planning step's fields kept in the result (plan.Plan.plan_log): seconds are the step's own thread's wall clock
 PLAN_FIELDS = ('step', 'best', 'value', 'solves', 'evals', 'memo', 'seconds', 'measure_seconds', 'measure_evals',
                'solve_seconds', 'max_solve', 'limit_hits')
+
+
+def plan_results(step):
+    """[[repair round, the model's predicted value, PoB's value, constraints PoB found missed]] of a planning step's
+    plans; none for a step memo answered (its plans were the earlier step's)."""
+    if step.get('memo'):
+        return []
+    return [[k, round(r['predicted'], 1), round(r['pob'], 1), r['broken']]
+            for k, rnd in enumerate(step.get('rounds', ())) for r in rnd['results']]
 
 
 def shake_for(budget):
@@ -315,7 +324,8 @@ def main():
                             r['plan_evals'] = sum(x['evals'] for x in s.plan_log)
                             # record only: per planning step, and the solves a limit stopped (machine-dependent)
                             r['solve_limit_hits'] = sum(x.get('limit_hits', 0) for x in s.plan_log)
-                            r['plan_log'] = [{k: x.get(k) for k in PLAN_FIELDS} for x in s.plan_log]
+                            r['plan_log'] = [dict({k: x.get(k) for k in PLAN_FIELDS}, plans=plan_results(x))
+                                             for x in s.plan_log]
                         if getattr(s, 'first_local', None) is not None:
                             r['first_local'] = s.first_local
                         if getattr(s, 'phase_log', None) is not None:
