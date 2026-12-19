@@ -14,7 +14,8 @@ The cases are in a JSON file, by default suite.json in the fixtures folder (loca
 Starts: build (the build's tree), scratch (its skeleton: start nodes, ascendancy and pinned nodes, as budget.py
 --scratch grows it, with the build's paths to the pins), zero (start nodes, ascendancy and the pins joined by
 shortest paths: tree.from_start, roadmap G) and bare (start nodes, ascendancy and the case's keep file joined the same
-way: tree.bare_start, roadmap E0). The edit budget counts from the build. Constraints come from the build, or from the
+way: tree.bare_start, roadmap E0; its attribute nodes split among the attributes as pick_split scores best). The edit
+budget counts from the build. Constraints come from the build, or from the
 case's limits file for every start; pins and the keystones allowed come from the build, or for bare from the keep
 file. c2 and seq do not take bare (their gem steps read the build's keystones).
 Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
@@ -128,6 +129,25 @@ def run_ilp_fork(ctx, start, seed, a):
 
 METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
            'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork}
+
+SPLIT_PENALTY = 2.0     # search2's penalty: a split is scored as search2 scores a tree
+
+
+def pick_split(srch, alloc, attrs, kind):
+    """The bare start's attributes (roadmap E0): every split of its attribute nodes (tree.attr_splits), evaluated at
+    once, scored as search2 scores a tree (value less penalty x the start's value x the constraint violation, under
+    srch's limits). The search changes one attribute node at a time and does not find its way from a bad split: on
+    p8, the same nodes from +8% (the guide's split) to -34% (all strength). Returns (split, attrs, the start's split's
+    score, the best score)."""
+    import tree as T
+    splits = T.attr_splits(srch.tr, alloc, attrs)
+    res = srch.evaluate([(alloc, attrs)] + [(alloc, at) for _, at in splits])
+    ref = abs(srch.value(res[0]))
+
+    def score(r):
+        return srch.value(r) - SPLIT_PENALTY * ref * srch.limits.violation(O.con_vector(r, kind))
+    best = max(range(len(splits)), key=lambda k: score(res[k + 1]))
+    return splits[best][0], splits[best][1], score(res[0]), score(res[best + 1])
 
 
 def gem_edits(info, changes):
@@ -251,7 +271,7 @@ def main():
 
     before = luajit_count()
     t0 = time.time()
-    runs, best, kept = [], {}, {}
+    runs, best, kept, bare_splits = [], {}, {}, {}
     for case in cases:
         path = os.path.join(cfg['fixtures'], case['build'])
         xml = buildxml.load(path)
@@ -292,6 +312,10 @@ def main():
                 ba, bat, left = T.bare_start(tr, st['alloc'], st['attrs'], keep, ref.travel_attr)
                 if left:
                     raise SystemExit('%s: kept nodes the bare start cannot join: %s' % (case['name'], left))
+                split, bat, before_score, best_score = pick_split(ref, ba, bat, ctx['objective'])
+                bare_splits[case['name']] = split
+                print('%s: bare start attributes %d/%d/%d (str/dex/int), score %.0f -> %.0f' % (
+                    case['name'], split[0], split[1], split[2], before_score, best_score), flush=True)
                 bare = (ba, bat)
                 bare_ctx = dict(ctx, search_kw=dict(ctx.get('search_kw', {}), pins=(set(keep), set()),
                                                     keystones=K.keystones(keep, tr)))
@@ -365,6 +389,8 @@ def main():
                   if c.get('keep') or c.get('limits')}
     if case_files:
         doc['case_files'] = case_files
+    if bare_splits:
+        doc['bare_splits'] = bare_splits
     with open(os.path.join(cfg['work'], a.out + '.json'), 'w', encoding='utf-8') as f:
         json.dump(doc, f, ensure_ascii=False, indent=1)
     text = table(doc)

@@ -516,6 +516,26 @@ def bare_start(tr, alloc, attrs, keep, travel_attr):
     return from_start(tr, base, {i: x for i, x in attrs.items() if i in own}, set(keep), travel_attr)
 
 
+ATTR_NAMES = ('Strength', 'Dexterity', 'Intelligence')
+
+
+def attr_splits(tr, alloc, attrs):
+    """Every split of alloc's attribute nodes among the three attributes: [((strength, dexterity, intelligence),
+    attrs)]. Only how many take each attribute matters, not which (roadmap E0: on the bare start of p8, the guide's
+    split on other nodes gave the same search result), so the nodes take them in id order: strength first, then
+    dexterity, then intelligence. A node whose options leave out an attribute keeps its own and is not counted."""
+    ids = sorted(i for i in alloc if tr.nodes[i].get('attr')
+                 and set(ATTR_NAMES) <= set(tr.nodes[i].get('options') or ATTR_NAMES))
+    n, out = len(ids), []
+    for s in range(n + 1):
+        for d in range(n - s + 1):
+            at = dict(attrs)
+            for k, i in enumerate(ids):
+                at[i] = ATTR_NAMES[0] if k < s else ATTR_NAMES[1] if k < s + d else ATTR_NAMES[2]
+            out.append(((s, d, n - s - d), at))
+    return out
+
+
 def diff(base_alloc, base_attrs, alloc, attrs):
     """(add, remove) for the worker: add [[id, mode, attr]], remove [id]. A node whose mode or attribute changed is
     in both."""

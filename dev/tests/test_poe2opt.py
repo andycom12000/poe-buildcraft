@@ -458,6 +458,50 @@ class BareStart(unittest.TestCase):
         self.assertEqual((alloc, left), ({1: 0, 2: 0, 3: 0, 4: 0, 10: 0, 11: 0, 12: 0}, []))
 
 
+class AttrSplits(unittest.TestCase):
+    #   S1 - t2 - t3 - t4 (attribute nodes; t4 offers strength and dexterity only) - n5
+    NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3], attr=True), node(3, linked=[2, 4], attr=True),
+             node(4, linked=[3, 5], attr=True, options=['Strength', 'Dexterity']), node(5, 'Notable', [4])]
+
+    def test_every_split_once(self):
+        t = T.Tree(self.NODES, 1)
+        splits = T.attr_splits(t, {i: 0 for i in range(1, 6)}, {4: 'Dexterity'})
+        self.assertEqual([s for s, _ in splits], [(0, 0, 2), (0, 1, 1), (0, 2, 0), (1, 0, 1), (1, 1, 0), (2, 0, 0)])
+        # strength first, in id order; t4 keeps its own
+        self.assertEqual(dict(splits)[(1, 0, 1)], {2: 'Strength', 3: 'Intelligence', 4: 'Dexterity'})
+
+    def test_the_split_the_search_scores_best(self):
+        t = T.Tree(self.NODES, 1)
+
+        class Lim:
+            @staticmethod
+            def violation(vec):
+                return max(0.0, vec['ReqStr'] - vec['Str']) / 5
+
+        class Srch:
+            tr, limits = t, Lim
+
+            @staticmethod
+            def evaluate(states):
+                out = []
+                for _, at in states:
+                    xs = [at[i] for i in (2, 3)]
+                    out.append({'groups': [{'CombinedDPS': 100 + 10 * xs.count('Intelligence'),
+                                            'Str': 5 * xs.count('Strength'), 'ReqStr': 5}]})
+                return out
+
+            @staticmethod
+            def value(r):
+                return r['groups'][0]['CombinedDPS']
+
+        alloc = {i: 0 for i in range(1, 6)}
+        # all intelligence is worth most and is short of strength: one strength node is the best score
+        split, at, before, after = suite.pick_split(Srch, alloc, {2: 'Intelligence', 3: 'Intelligence', 4: 'Dexterity'},
+                                                    'sum')
+        self.assertEqual((split, at[2], at[3]), ((1, 0, 1), 'Strength', 'Intelligence'))
+        self.assertEqual((before, after), (120 - 2 * 120 * 1, 110))
+
+
 class KeepFile(unittest.TestCase):
     def test_reads_back(self):
         t = tr()
