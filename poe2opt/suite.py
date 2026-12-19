@@ -40,6 +40,10 @@ seeds; with two or more cells, compare.py's means over all of them too):
             change nothing measured together (search2 skip_zero, check_zero), a tree planned at before not
             planned again (Plan memo), a restart's kicks in --kick-threads threads (search2 kick_threads). lazy
             changes which plan is taken, so a cell may end elsewhere: judge by the means over cases and starts
+  ilpfast4  ilpfast whose planning step looks only 4 new nodes out (radius 4, --plan-radius ignored): a smaller model
+            and fewer node values to measure. Replaying the planning models of p6, p7 and p8 from zero, no best plan
+            took a new node further out than 4 (one of p8's 5), and the models without those were solved about 3
+            times as fast; ties may go another way, so a cell may end elsewhere: judge by the means
   ilpmax    ilpfast and every other speed-up: the newer HiGHS of highspy and the model without travel nodes
             nothing further out needs (plan.reach_prune), both the same best value but maybe another plan within
             the gap; the root node's plan when PoB takes it (Plan early); in a round, no plan that gains the same
@@ -117,7 +121,8 @@ def run_ilp(ctx, start, seed, a, **kw):
     s = plan.Plan(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
                   ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
                   budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.restarts, shake=shake_for(ctx['budget']),
-                  seed=seed, cache={}, step=a.plan_step, radius=a.plan_radius, solutions=a.plan_solutions, **kw)
+                  seed=seed, cache={}, step=a.plan_step, radius=kw.pop('radius', a.plan_radius),
+                  solutions=a.plan_solutions, **kw)
     alloc, attrs, _ = s.run()
     return s, alloc, attrs
 
@@ -148,13 +153,17 @@ def run_ilp_fast(ctx, start, seed, a, **more):
                    kick_threads=a.kick_threads, **more)
 
 
+def run_ilp_fast4(ctx, start, seed, a):
+    return run_ilp_fast(ctx, start, seed, a, radius=4)
+
+
 def run_ilp_max(ctx, start, seed, a):
     return run_ilp_fast(ctx, start, seed, a, solver='highs', reach=True, early=True, dedupe=True)
 
 
 METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
            'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork, 'ilpfast': run_ilp_fast,
-           'ilpmax': run_ilp_max}
+           'ilpmax': run_ilp_max, 'ilpfast4': run_ilp_fast4}
 
 
 def gem_edits(info, changes):
