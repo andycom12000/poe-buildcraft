@@ -504,6 +504,18 @@ def from_start(tr, alloc, attrs, keep, travel_attr):
     return sk, at, sorted(left)
 
 
+def bare_start(tr, alloc, attrs, keep, travel_attr):
+    """The build's class start and ascendancy, with the nodes of keep ({node id: mode}, a keep file: keep.py) joined
+    to them by shortest paths as from_start joins the build's pins (roadmap E0). No other node of the build's tree is
+    read: keep's nodes need not be in it, and attribute nodes on the new paths take travel_attr. Returns (alloc, attrs,
+    the nodes it could not join)."""
+    own = {i: m for i, m in alloc.items() if tr.is_start(i) or tr.is_asc(i)}
+    base = dict(own)
+    for i, m in keep.items():
+        base.setdefault(i, m)
+    return from_start(tr, base, {i: x for i, x in attrs.items() if i in own}, set(keep), travel_attr)
+
+
 def diff(base_alloc, base_attrs, alloc, attrs):
     """(add, remove) for the worker: add [[id, mode, attr]], remove [id]. A node whose mode or attribute changed is
     in both."""

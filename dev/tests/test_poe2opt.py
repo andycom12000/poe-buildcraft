@@ -17,9 +17,11 @@ import compare  # noqa: E402
 import deliver  # noqa: E402
 import gems  # noqa: E402
 import identical  # noqa: E402
+import keep as K  # noqa: E402
 import limits as LF  # noqa: E402
 import linearity  # noqa: E402
 import lint  # noqa: E402
+import mechanics  # noqa: E402
 import objective as O  # noqa: E402
 import optimize  # noqa: E402
 import plan  # noqa: E402
@@ -424,6 +426,109 @@ class FromStart(unittest.TestCase):
         t = T.Tree(nodes, 1)
         _, at, _ = T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 0}, {2: 'Strength'}, {6}, 'Intelligence')
         self.assertEqual(at, {2: 'Strength', 5: 'Intelligence'})
+
+
+class BareStart(unittest.TestCase):
+    def test_the_builds_pins_as_a_keep_file_give_the_zero_start(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        full = {i: 0 for i in range(1, 8)}
+        self.assertEqual(T.bare_start(t, full, {}, {7: 0}, 'x'), T.from_start(t, full, {}, {7}, 'x'))
+        self.assertEqual(T.bare_start(t, full, {}, {4: 0, 7: 0}, 'x'), T.from_start(t, full, {}, {4, 7}, 'x'))
+
+    def test_no_other_node_of_the_build_is_read(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        # f7 is not in the build: it is joined all the same, in the keep file's pool
+        self.assertEqual(T.bare_start(t, {1: 0}, {}, {7: 1}, 'x'), ({1: 0, 2: 0, 5: 0, 6: 0, 7: 1}, {}, []))
+        self.assertEqual(T.bare_start(t, {i: 0 for i in range(1, 8)}, {}, {}, 'x')[0], {1: 0})
+        # attribute nodes on the path take the travel attribute, not the build's
+        nodes = [dict(n, attr=True) if n['id'] in (2, 5) else n for n in SEARCH_NODES]
+        _, at, _ = T.bare_start(T.Tree(nodes, 1), {1: 0, 2: 0, 5: 0, 6: 0}, {2: 'Strength'}, {6: 0}, 'Intelligence')
+        self.assertEqual(at, {2: 'Intelligence', 5: 'Intelligence'})
+
+    def test_the_ascendancy_comes_from_the_build(self):
+        alloc, _, left = T.bare_start(tr(), {1: 0, 2: 0, 5: 0, 10: 0, 11: 0, 12: 0}, {}, {4: 0}, 'x')
+        self.assertEqual((alloc, left), ({1: 0, 2: 0, 3: 0, 4: 0, 10: 0, 11: 0, 12: 0}, []))
+
+
+class KeepFile(unittest.TestCase):
+    def test_reads_back(self):
+        t = tr()
+        k = K.from_dict({'_note': 'x', 'keep': [{'id': 4, 'name': 'n4'}, {'id': 6, 'pool': 'shared'},
+                                                {'id': 8, 'pool': 'ws2'}]}, t)
+        self.assertEqual(k, {4: 0, 6: 0, 8: 2})
+        self.assertEqual(K.from_dict(json.loads(K.text(K.to_dict(k, t))), t), k)
+        self.assertEqual(K.keystones(k, t), {6})
+
+    def test_a_wrong_file_is_refused(self):
+        t = tr()
+        for d in ({'keep': [{'id': 6, 'pool': 'ws1'}]},               # a keystone is always shared
+                  {'keep': [{'id': 7}]},                               # an attribute node
+                  {'keep': [{'id': 11}]},                              # ascendancy: the build file gives it
+                  {'keep': [{'id': 1}]},                               # the class start
+                  {'keep': [{'id': 4}, {'id': 4}]},                    # twice
+                  {'keep': [{'id': 4, 'name': 'n5'}]},                 # not its name
+                  {'keep': [{'id': 99}]},                              # not on the tree
+                  {'keep': [{'id': 4, 'pool': 'ws4'}]},
+                  {'keep': [{'id': 4, 'mode': 0}]},                    # a misspelt field
+                  {'keep': [], 'pins': []},
+                  {}):
+            with self.assertRaises(ValueError, msg=d):
+                K.from_dict(d, t)
+
+    def test_from_pins(self):
+        alloc = {1: 0, 2: 0, 3: 0, 4: 1, 7: 0, 10: 0, 11: 0}
+        self.assertEqual(K.from_pins(tr(), alloc, {1, 4, 7, 11, 8}), ({4: 1}, [1, 7, 11]))
+
+
+class DefaultLimits(unittest.TestCase):
+    def test_defaults_without_a_build(self):
+        lim = O.Limits.from_dict(json.loads(LF.text(LF.defaults('orb', 3000))), 'orb')
+        self.assertEqual((lim.ehp, lim.spirit), (3000, 0))
+        self.assertEqual(set(lim.res.values()), {75})
+        self.assertEqual(set(lim.short.values()), {0})
+        self.assertEqual(set(lim.sustain.values()), {0})
+
+    def test_the_default_command_writes_a_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, 'limits.json')
+            self.assertEqual(LF.main(['default', '--ehp', '2500', '--objective', 'sum', '--out', out]), 0)
+            self.assertEqual(O.Limits.load(out, 'sum').ehp, 2500)
+
+
+class SuiteSearchArgs(unittest.TestCase):
+    def test_pins_reach_the_search(self):
+        import argparse
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        ctx = {'pool': FakePool(base, SEARCH_VALUES), 'tr': t, 'alloc': base, 'attrs': {}, 'groups': [],
+               'objective': 'sum', 'budget': 10, 'pool_limits': {'shared': 3}}
+        a = argparse.Namespace(search2_restarts=None, restarts=0)
+        _, alloc, _ = suite.run_search2(ctx, None, 1, a)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6])
+        # c4 kept: the search cannot give its branch back for the better one
+        _, alloc, _ = suite.run_search2(dict(ctx, search_kw={'pins': ({4}, set())}), None, 1, a)
+        self.assertEqual(sorted(alloc), [1, 2, 3, 4])
+
+
+class Nomination(unittest.TestCase):
+    def row(self, i, typ='Notable', main=('Lightning',), value=0.0, gap=False, dist=3):
+        return {'id': i, 'name': 'n%d' % i, 'type': typ, 'main': list(main), 'other': [], 'value': value, 'ehp': 0.0,
+                'unknown': False, 'extra': gap, 'dist': dist, 'pinned': False}
+
+    def test_order_and_reasons(self):
+        rows = [self.row(1), self.row(2, gap=True), self.row(3, 'Keystone', value=5.0), self.row(4, value=3.0),
+                self.row(5, main=()), self.row(6, main=('Spell',)), self.row(7, 'Normal')]
+        gained = lambda r: r['value'] > 0.05  # noqa: E731
+        got = [(r['id'], why) for r, why in mechanics.nominate(rows, gained)]
+        # a gain (4), no mechanic (5) and a small node PoB parses in full (7) are not nominated; specific first
+        self.assertEqual(got, [(2, 'gap'), (3, 'keystone'), (1, 'zero'), (6, 'zero')])
+
+    def test_pins_missed(self):
+        t = tr()
+        rows = {4: self.row(4, value=3.0), 8: self.row(8, main=())}
+        missed = mechanics.pins_missed(t, {1, 4, 8, 3, 12, 20}, rows, {20}, {4: 2, 8: 3, 3: 1})
+        self.assertEqual([(i, r.split(':')[0].split(' ')[0]) for i, _, _, r in missed],
+                         [(3, 'not'), (4, 'PoB'), (8, 'names')])
 
 
 class Searches(unittest.TestCase):

@@ -8,6 +8,10 @@ usage:
   python poe2opt/limits.py write BUILD.xml --dps "Spark,Orb of Storms" [--objective orb] [--ehp-factor 1.0] --out FILE
       the build's relative limits as a file, rounded so that the build still passes (floors down, the allowed
       attribute shortfall up), with a note of what each field means; edit it by hand from there
+  python poe2opt/limits.py default --ehp N [--objective orb] [--net-scale 1] --out FILE
+      limits with no build to be relative to (roadmap E0): every elemental resistance 75, no attribute short, no
+      spirit overspent, mana and life paying for themselves (net per second >= 0); the EHP floor is the user's.
+      --net-scale only steers the search (how much shortfall counts as one unit), not what passes
   python poe2opt/limits.py check FILE BUILD.xml [BUILD.xml ...] --dps "Spark,Orb of Storms" [--objective orb]
       every constraint of each build against the file: value, limit, pass; exit 1 when a build fails one
 The searches take a file with --limits FILE (alternate.py, budget.py, gems.py, plan.py).
@@ -43,6 +47,13 @@ def rounded(d):
                 net_scale={k: round(v, 1) or 0.1 for k, v in d['net_scale'].items()})
 
 
+def defaults(kind, ehp, net_scale=1.0):
+    """The limits of `limits.py default`: no build to be relative to, the EHP floor given."""
+    return {'objective': kind, 'ehp': float(ehp), 'attribute_short': {a: 0 for a, _ in O.ATTRS}, 'spirit': 0,
+            'resists': {r: 75 for r in O.RESISTS}, 'net_per_second': {r: 0 for r in O.RESOURCES},
+            'net_scale': {r: float(net_scale) for r in O.RESOURCES}}
+
+
 def text(d):
     """The file's text: the notes first, then the fields, one per line or block."""
     out = dict(NOTE)
@@ -70,6 +81,11 @@ def main(argv=None):
     w.add_argument('--objective', default='orb')
     w.add_argument('--ehp-factor', type=float, default=1.0)
     w.add_argument('--out', required=True)
+    df = sub.add_parser('default')
+    df.add_argument('--ehp', type=float, required=True)
+    df.add_argument('--objective', default='orb')
+    df.add_argument('--net-scale', type=float, default=1.0)
+    df.add_argument('--out', required=True)
     c = sub.add_parser('check')
     c.add_argument('file')
     c.add_argument('builds', nargs='+')
@@ -83,6 +99,13 @@ def main(argv=None):
         failed = [r for r in lim.report(res) if not r[3]]
         if failed:
             raise SystemExit('the build fails its own rounded limits: %r' % failed)
+        with open(a.out, 'w', encoding='utf-8') as f:
+            f.write(text(d))
+        print('wrote', a.out)
+        return 0
+    if a.cmd == 'default':
+        d = defaults(a.objective, a.ehp, a.net_scale)
+        O.Limits.from_dict(d, a.objective)
         with open(a.out, 'w', encoding='utf-8') as f:
             f.write(text(d))
         print('wrote', a.out)

@@ -1,6 +1,6 @@
 """The fixed measurement suite (roadmap M): every case x start x seed in one command, one table.
 
-usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch,zero] [--seeds 1,2,3]
+usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch,zero,bare] [--seeds 1,2,3]
                                [--methods search2,c2] [--edits all] [--restarts 6] [--search2-restarts N]
                                [--plan-step 10] [--plan-radius 10] [--plan-solutions 4] [--forks 3] [--workers 8]
                                [--out NAME]
@@ -9,10 +9,14 @@ usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,sc
 The cases are in a JSON file, by default suite.json in the fixtures folder (local, like the fixtures themselves):
   {"cases": [{"name": "p7", "build": "<file in the fixtures folder>", "dps": "Spark,Orb of Storms",
               "objective": "orb", "ws_extra": "2:2"}, ...]}
+  and, for roadmap E0, "keep": a keep file (keep.py) and "limits": a limits file (limits.py), both in the fixtures
+  folder.
 Starts: build (the build's tree), scratch (its skeleton: start nodes, ascendancy and pinned nodes, as budget.py
---scratch grows it, with the build's paths to the pins) and zero (start nodes, ascendancy and the pins joined by
-shortest paths: tree.from_start, roadmap G). The edit budget counts from the build; constraints and pins come from the
-build.
+--scratch grows it, with the build's paths to the pins), zero (start nodes, ascendancy and the pins joined by
+shortest paths: tree.from_start, roadmap G) and bare (start nodes, ascendancy and the case's keep file joined the same
+way: tree.bare_start, roadmap E0). The edit budget counts from the build. Constraints come from the build, or from the
+case's limits file for every start; pins and the keystones allowed come from the build, or for bare from the keep
+file. c2 and seq do not take bare (their gem steps read the build's keystones).
 Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
 only difference between the runs of a cell.
 Methods (METHODS; with two or more, each cell gets compare.py's verdict: same compute, enough seeds, gap beyond the
@@ -54,6 +58,8 @@ sys.path.insert(0, HERE)
 
 import compare  # noqa: E402
 import gems  # noqa: E402
+import keep as K  # noqa: E402
+import objective as O  # noqa: E402
 
 UNLIMITED = 10 ** 6
 
@@ -68,7 +74,7 @@ def run_search2(ctx, start, seed, a):
     s = search2.Search2(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
                         ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
                         budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.search2_restarts or a.restarts,
-                        shake=shake_for(ctx['budget']), seed=seed, cache={})
+                        shake=shake_for(ctx['budget']), seed=seed, cache={}, **ctx.get('search_kw', {}))
     alloc, attrs, _ = s.run()
     return s, alloc, attrs
 
@@ -93,7 +99,8 @@ def run_ilp(ctx, start, seed, a, **kw):
     s = plan.Plan(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
                   ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
                   budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.restarts, shake=shake_for(ctx['budget']),
-                  seed=seed, cache={}, step=a.plan_step, radius=a.plan_radius, solutions=a.plan_solutions, **kw)
+                  seed=seed, cache={}, step=a.plan_step, radius=a.plan_radius, solutions=a.plan_solutions,
+                  **ctx.get('search_kw', {}), **kw)
     alloc, attrs, _ = s.run()
     return s, alloc, attrs
 
@@ -231,9 +238,15 @@ def main():
         want = a.cases.split(',')
         cases = [c for c in cases if c['name'] in want]
     starts, seeds, methods = a.starts.split(','), [int(x) for x in a.seeds.split(',')], a.methods.split(',')
-    unknown = [m for m in methods if m not in METHODS] + [s for s in starts if s not in ('build', 'scratch', 'zero')]
+    unknown = [m for m in methods if m not in METHODS] + [s for s in starts
+                                                          if s not in ('build', 'scratch', 'zero', 'bare')]
     if unknown:
         raise SystemExit('unknown: %s' % ', '.join(unknown))
+    if 'bare' in starts and {'c2', 'seq'} & set(methods):
+        raise SystemExit('c2 and seq do not take the bare start')
+    missing = [c['name'] for c in cases if 'bare' in starts and not c.get('keep')]
+    if missing:
+        raise SystemExit('the bare start needs a keep file ("keep" in the case): %s' % ', '.join(missing))
     budget = UNLIMITED if a.edits == 'all' else int(a.edits)
 
     before = luajit_count()
@@ -255,8 +268,12 @@ def main():
                 pool_limits['shared' if k == '0' else 'ws%s' % k] += int(n)
             ctx = {'pool': pool, 'tr': tr, 'alloc': st['alloc'], 'attrs': st['attrs'], 'groups': groups,
                    'objective': case.get('objective', 'orb'), 'budget': budget, 'pool_limits': pool_limits}
+            case_limits = None
+            if case.get('limits'):
+                case_limits = O.Limits.load(os.path.join(cfg['fixtures'], case['limits']), ctx['objective'])
+                ctx['search_kw'] = {'limits': case_limits}
             ref = Search(pool, tr, st['alloc'], st['attrs'], groups, ctx['objective'], 1.0, budget, 7, pool_limits,
-                         log=lambda *_: None)
+                         log=lambda *_: None, limits=case_limits)
             ctx['ref'] = ref
             sk = skeleton(tr, st['alloc'], st['attrs'], ref.pinned)
             zero = None
@@ -267,11 +284,23 @@ def main():
                 zero = (za, zat)
                 print('%s: zero start %d nodes, skeleton %d, build %d' % (case['name'], len(za), len(sk[0]),
                                                                       len(st['alloc'])), flush=True)
+            bare, bare_ctx = None, ctx
+            if 'bare' in starts:
+                keep = K.load(os.path.join(cfg['fixtures'], case['keep']), tr)
+                ba, bat, left = T.bare_start(tr, st['alloc'], st['attrs'], keep, ref.travel_attr)
+                if left:
+                    raise SystemExit('%s: kept nodes the bare start cannot join: %s' % (case['name'], left))
+                bare = (ba, bat)
+                bare_ctx = dict(ctx, search_kw=dict(ctx.get('search_kw', {}), pins=(set(keep), set()),
+                                                    keystones=K.keystones(keep, tr)))
+                print('%s: bare start %d nodes (%d kept), build %d' % (case['name'], len(ba), len(keep),
+                                                                       len(st['alloc'])), flush=True)
             for start in starts:
                 for m in methods:
                     for seed in seeds:
                         t = time.time()
-                        s, alloc, attrs = METHODS[m](ctx, {'scratch': sk, 'zero': zero}.get(start), seed, a)
+                        s, alloc, attrs = METHODS[m](bare_ctx if start == 'bare' else ctx,
+                                                     {'scratch': sk, 'zero': zero, 'bare': bare}.get(start), seed, a)
                         final = s.evaluate([(alloc, attrs)])[0]
                         r = {'task': '%s/%s' % (case['name'], start), 'algo': m, 'seed': seed,
                              'final': s.value(final), 'build_value': s.base_value, 'evals': s.evals,
@@ -326,6 +355,10 @@ def main():
            'edits': a.edits, 'restarts': a.restarts, 'workers': a.workers,
            'timing': {'before': before, 'after': after, 'valid': before == 0 and after == 0},
            'search_seconds': round(search_seconds, 1), 'checks': checks, 'runs': runs}
+    case_files = {c['name']: {k: c[k] for k in ('keep', 'limits') if c.get(k)} for c in cases
+                  if c.get('keep') or c.get('limits')}
+    if case_files:
+        doc['case_files'] = case_files
     with open(os.path.join(cfg['work'], a.out + '.json'), 'w', encoding='utf-8') as f:
         json.dump(doc, f, ensure_ascii=False, indent=1)
     text = table(doc)
