@@ -8,13 +8,18 @@ Blocks
     "pob_builds" in .buildcraft/local.json of the main checkout: writing, copying or moving into them other than
     through poe2opt/deliver.py, deleting or renaming the user's files there; and reading any Settings.xml whole
     (PoB keeps the account's session token in it), with or without that file.
+  - reading the files of the user's own characters, listed as "character_files" in the same local.json (a PoB
+    build the game syncs into, the API response PoB saves next to it): Read, Grep on the file or its folder, or a
+    shell command that names it (the full path anywhere in the command, or a word that resolves to it after cd). Work
+    on a character belongs in its own project ("character_project"), where its snapshots, measuring copies and the
+    checks that keep them right live; a session here would skip them.
   - git commands that would take other sessions' work along:
       git stash, git stash pop, git stash push without -m: the stash stack is shared by every worktree.
       git add -A / --all / -u / --update / . / :/ and git commit -a / --all (-am ...) in the main checkout, which
       other sessions use with changes of their own not committed yet.
 Shell commands are matched by text, like the plugin's guard: a script that runs git itself is not caught;
 here-document bodies are not commands; cd and git -C targets resolve like the plugin guard's paths (/c/..., ~, $VAR).
-A broken .buildcraft/local.json counts as no Builds folder (the Settings.xml and git rules still hold). Any other
+A broken .buildcraft/local.json counts as no Builds folder and no character files (the Settings.xml and git rules still hold). Any other
 failure of this script lets the call through, as Claude Code does for every exit code but 2: a bug here must not
 stop every tool call.
 """
@@ -77,14 +82,30 @@ def config_path():
     return os.path.join(os.path.dirname(common_dir(ROOT)), '.buildcraft', 'local.json')
 
 
-def builds_dirs(path=None):
-    """"pob_builds" of the main checkout's .buildcraft/local.json; [] when it is missing or broken."""
+def _config(path=None):
+    """The main checkout's .buildcraft/local.json as a dict; {} when it is missing or broken."""
     try:
         with open(path or config_path(), encoding='utf-8') as f:
-            dirs = json.load(f).get('pob_builds') or []
-        return [d for d in dirs if isinstance(d, str) and d]
-    except (OSError, ValueError, AttributeError, IndexError):
-        return []
+            cfg = json.load(f)
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError, IndexError):
+        return {}
+
+
+def _strings(value):
+    return [v for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+
+
+def builds_dirs(path=None):
+    """"pob_builds" of the main checkout's .buildcraft/local.json; [] when it is missing or broken."""
+    return _strings(_config(path).get('pob_builds'))
+
+
+def characters(path=None):
+    """(files, project): "character_files" (normalised) and "character_project" of the same local.json."""
+    cfg = _config(path)
+    project = cfg.get('character_project')
+    return [guard.norm(f) for f in _strings(cfg.get('character_files'))], project if isinstance(project, str) else ''
 
 
 def resolve(target, cwd):
@@ -138,11 +159,45 @@ def git_verdict(cmd, cwd, posix=True, main_checkout=is_main_checkout):
     return None
 
 
-def verdict(tool, args, cwd, builds_dirs):
+def character_verdict(tool, args, cwd, files, project=''):
+    """The reason to block a call that reads one of the user's character files, or None."""
+    if not files:
+        return None
+    hit = None
+    if tool in ('Read', 'Grep'):
+        path = args.get('file_path') or args.get('path') or ''
+        target = guard._resolve(path, cwd) if path else None
+        if target in files or (tool == 'Grep' and any(os.path.dirname(f) == target for f in files)):
+            hit = next(f for f in files if f == target or os.path.dirname(f) == target)
+    elif tool in ('Bash', 'PowerShell'):
+        posix = tool == 'Bash'
+        text = guard._drop_heredocs(args.get('command') or '') if posix else args.get('command') or ''
+        flat = guard.norm(re.sub(r'(?<![\w:])/([a-zA-Z])/', r'\1:/', text.replace('\\', '/')))
+        hit = next((f for f in files if f in flat), None)
+        here = cwd
+        for seg in SPLIT.split(text) if not hit else ():
+            w = [x.strip('"\'') for x in words(seg, posix)]
+            if w and w[0].lower() in guard.CD and len(w) > 1:
+                here = resolve(w[1], here)
+                continue
+            hit = next((t for t in (guard._resolve(x, here) for x in w) if t in files), None)
+            if hit:
+                break
+    if not hit:
+        return None
+    return ("%s is one of the user's own characters: work on it from a session opened in %s, where its snapshots, "
+            'measuring copies and checks are. To use it as test data here, copy one of its snapshots from there into '
+            '.buildcraft/research/fixtures/' % (os.path.basename(hit), project or "the character's own project"))
+
+
+def verdict(tool, args, cwd, builds_dirs, character_files=(), character_project=''):
     for builds in [guard.norm(b) for b in builds_dirs or []] or [None]:
         why = guard.verdict(tool, args, builds, cwd)
         if why:
             return why.replace(guard.WRITE_BUILD, DELIVER)
+    why = character_verdict(tool, args, cwd, list(character_files), character_project)
+    if why:
+        return why
     if tool in ('Bash', 'PowerShell'):
         return git_verdict(args.get('command') or '', cwd, posix=tool == 'Bash')
     return None
@@ -157,7 +212,8 @@ def main():
     cwd = event.get('cwd') or os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd()
     needs_builds = tool in guard.FILE_TOOLS or tool in ('Bash', 'PowerShell')
     builds = builds_dirs() if needs_builds else []
-    why = verdict(tool, args, cwd, builds)
+    files, project = characters() if needs_builds or tool in ('Read', 'Grep') else ([], '')
+    why = verdict(tool, args, cwd, builds, files, project)
     if why:
         sys.stderr.write('Blocked by dev/hooks/claude_guard.py: %s\n' % why)
         return 2

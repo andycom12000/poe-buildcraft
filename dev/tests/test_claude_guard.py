@@ -44,6 +44,58 @@ class Builds(unittest.TestCase):
                                       builds))
 
 
+class Characters(unittest.TestCase):
+    """A made-up PoB folder: Builds/Mine.xml is the user's character, api.json the response saved next to Builds."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pob = os.path.join(self.tmp.name, 'PoB2').replace('\\', '/')
+        self.mine = self.pob + '/Builds/Mine.xml'
+        self.files = [G.guard.norm(self.mine), G.guard.norm(self.pob + '/api.json')]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def v(self, tool, args, cwd=None):
+        return G.verdict(tool, args, cwd or self.tmp.name, [], self.files, 'the character project')
+
+    def test_reading_a_character_file_is_blocked_and_points_at_its_project(self):
+        why = self.v('Read', {'file_path': self.mine})
+        self.assertIn('mine.xml', why)
+        self.assertIn('the character project', why)
+        self.assertTrue(self.v('Grep', {'pattern': 'level', 'path': self.pob + '/Builds'}))
+        self.assertTrue(self.v('Read', {'file_path': self.pob.replace('/', '\\') + '\\api.json'}))
+
+    def test_shell_commands_naming_it_are_blocked(self):
+        drive = self.mine[0].lower()
+        bash_path = '/%s%s' % (drive, self.mine[2:])           # Git Bash spelling of the same path
+        for tool, cmd in (('Bash', 'cp "%s" /tmp/x.xml' % self.mine),
+                          ('Bash', 'luajit bc_calc.lua %s' % bash_path),
+                          ('Bash', 'cd "%s/Builds" && cat Mine.xml' % self.pob),
+                          ('PowerShell', 'Get-Content "%s"' % self.mine.replace('/', '\\')),
+                          ('Bash', 'python -c "open(r\'%s\').read()"' % self.mine)):
+            self.assertTrue(self.v(tool, {'command': cmd}), cmd)
+
+    def test_other_files_and_text_about_the_name_pass(self):
+        for tool, args in (('Read', {'file_path': self.pob + '/Builds/bc_other.xml'}),
+                           ('Grep', {'pattern': 'Mine.xml', 'path': self.tmp.name}),
+                           ('Bash', {'command': 'ls "%s/Builds"' % self.pob}),
+                           ('Bash', {'command': "grep -n 'Mine.xml' notes.md"}),
+                           ('Bash', {'command': "git commit -F - <<'EOF'\ncat %s\nEOF" % self.mine})):
+            self.assertIsNone(self.v(tool, args), args)
+
+    def test_no_character_files_configured_means_no_opinion(self):
+        self.assertIsNone(G.verdict('Read', {'file_path': self.mine}, self.tmp.name, []))
+
+    def test_config_is_read_and_a_broken_one_means_none(self):
+        path = os.path.join(self.tmp.name, 'local.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('{"character_files": ["C:\\\\X\\\\Mine.xml", 3], "character_project": "P"}')
+        self.assertEqual(G.characters(path), (['c:/x/mine.xml'], 'P'))
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('{not json')
+        self.assertEqual(G.characters(path), ([], ''))
+
+
 class Git(unittest.TestCase):
     def v(self, cmd, cwd='main', posix=True):
         return G.git_verdict(cmd, cwd, posix=posix, main_checkout=main_checkout)
