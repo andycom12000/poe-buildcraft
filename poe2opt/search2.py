@@ -52,9 +52,17 @@ does. The evaluation cache and the node values are kept
 across restarts, so a restart costs far less than the first search.
 With `skip_zero`, the add keys once measured to change nothing at all are measured together, a pool at a time, and
 alone only when their group changes something (check_zero).
+With `kick_threads` > 1, a restart's kicks run in that many threads (kick_branches): each kick measures every node
+value afresh at its own tree, so the trees are the same as one kick at a time. Each kick starts from the skip_zero
+keys known before the kicks (one at a time, a kick starts from those the kicks before it left), so with skip_zero
+the evaluations may differ a little; every state is still evaluated once. The solvers release the GIL, and PoB's
+workers are shared.
 """
+import copy
 import random
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import lint as L
 import objective as O
@@ -73,7 +81,7 @@ class Search2(Search):
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
                  seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None, repool=False,
-                 bridge=False, strip=False, strip_shakes=3, forks=None, skip_zero=False):
+                 bridge=False, strip=False, strip_shakes=3, forks=None, skip_zero=False, kick_threads=1):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                          pool_limits, log, start, budget_from, keystones, cache, gems, limits, pins)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
@@ -91,6 +99,7 @@ class Search2(Search):
         self.prefix, self.fork_log = None, None     # with forks: what ran once, and each seed's branch
         self.skip_zero = skip_zero
         self.zero_keys = set()              # with skip_zero: add keys once measured to change nothing at all
+        self.kick_threads = kick_threads
         self.repv = {}                      # (removal key, weapon set) -> effect of moving the node into that set
         self.node_eff = {}                  # node -> removal effect estimate for nodes added since the last refresh
         self.zero_vec = {k: 0.0 for k in O.con_vector(self.base, kind)}
@@ -734,18 +743,64 @@ class Search2(Search):
         there is no change of route or none grows back to an allowed tree."""
         got, n = None, 0
         self.rounds['kick'] = self.rounds.get('kick', 0) + 1
-        for a0, at0 in self.kicks(alloc, attrs):
+        starts = self.kicks(alloc, attrs)
+        if self.kick_threads > 1 and len(starts) > 1:
+            runs = self.kick_branches(starts, r)
+        else:
+            runs = (self.kick_run(self, a0, at0, r) for a0, at0 in starts)
+        for res, trail in runs:
             n += 1
-            c0 = self.evaluate([(a0, at0)])[0]
-            self.refresh(a0, at0, c0, full=True)
-            trail = []
-            res = self.local(a0, at0, c0, trail, r)
             self.log('restart %d kick %d: %.0f (%+.2f%%)%s  [%d evals]' % (
                 r, n, self.value(res[2]), (self.value(res[2]) / self.base_value - 1) * 100,
                 ' (breaks a constraint)' if self.limits.broken(res[2]) else '', self.evals))
             if not self.limits.broken(res[2]) and (got is None or self.value(res[2]) > self.value(got[0][2])):
                 got = (res, trail)
         return got and got + (n,)
+
+    @staticmethod
+    def kick_run(s, a0, at0, r):
+        """One kick's local search on the search s: (result, its steps)."""
+        c0 = s.evaluate([(a0, at0)])[0]
+        s.refresh(a0, at0, c0, full=True)
+        trail = []
+        return s.local(a0, at0, c0, trail, r), trail
+
+    def kick_branches(self, starts, r):
+        """With kick_threads: the kicks' local searches in threads, each on a branch (a copy of the search sharing
+        its pool and cache), in the order of starts. Each kick refreshes every node value first, so a kick's result
+        does not depend on the ones before it: the trees are those of one kick at a time (the module's note on
+        kick_threads). Afterwards the search holds the last kick's node values, as after one at a time."""
+        shared = (threading.Lock(), {})
+        branches = [self.branch(shared) for _ in starts]
+        with ThreadPoolExecutor(min(self.kick_threads, len(starts))) as ex:
+            outs = list(ex.map(lambda bs: self.kick_run(bs[0], bs[1][0], bs[1][1], r), zip(branches, starts)))
+        for b in branches:
+            self.merge_branch(b)
+        last = branches[-1]
+        self.addv, self.remv, self.node_eff, self.repv, self._near = last.addv, last.remv, last.node_eff, last.repv, \
+            last._near
+        return outs
+
+    def branch(self, shared):
+        """A copy of the search for one thread of kick_branches: its own node values, skip_zero keys (a copy of
+        the search's), counters and timing; the pool, cache and everything read-only shared."""
+        b = copy.copy(self)
+        b.addv, b.remv, b.node_eff, b.repv = {}, {}, {}, {}
+        b.zero_keys = set(self.zero_keys)
+        b._near = (None, None)
+        b.rounds = dict.fromkeys(self.rounds, 0)
+        b.timing = {}
+        b.evals = 0
+        b.evaluate = lambda states: b.evaluate_shared(states, shared)
+        return b
+
+    def merge_branch(self, b):
+        """Add what a branch counted and learned to the search."""
+        self.evals += b.evals
+        for d, src in ((self.rounds, b.rounds), (self.timing, b.timing)):
+            for k, v in src.items():
+                d[k] = d.get(k, 0) + v
+        self.zero_keys |= b.zero_keys
 
     def strip_line(self, alloc, attrs, r):
         """(the best allowed tree of a line from the skeleton of this tree, its steps), or None when the skeleton is

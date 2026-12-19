@@ -888,6 +888,18 @@ class Plan(search2.Search2):
                                                                                 self.repv)), self.plan_log[-1])
         return best
 
+    def branch(self, shared):
+        """search2's branch, with its own planning log and a copy of the memo."""
+        b = super().branch(shared)
+        b.plan_log, b.memo_steps = [], dict(self.memo_steps)
+        return b
+
+    def merge_branch(self, b):
+        super().merge_branch(b)
+        self.plan_log += b.plan_log
+        for k, v in b.memo_steps.items():
+            self.memo_steps.setdefault(k, v)
+
     def local(self, alloc, attrs, cur, steps, tag):
         while True:
             alloc, attrs, cur = super().local(alloc, attrs, cur, steps, tag)

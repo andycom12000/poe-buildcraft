@@ -620,6 +620,22 @@ class Kicks(unittest.TestCase):
         self.assertEqual(sorted(alloc), [1, 2, 5, 6, 10, 13, 15])
         self.assertEqual([st.get('kick') for st in steps if st['move'] == 'restart'], [2])
 
+    def test_kicks_in_threads_give_the_same_trees(self):
+        nodes = [n for n in KICK_NODES if n['id'] not in (2, 5)] + [
+            node(2, linked=[1, 3, 7, 10, 13], mk='a'), node(5, linked=[9, 6, 8, 13], mk='c'),
+            node(13, linked=[2, 5, 15], mk='f'), node(15, 'Notable', [13], mk='g')]
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}
+        for kw in ({}, {'skip_zero': True}):
+            got = []
+            for threads in (1, 2):
+                s = search2.Search2(FakePool(base, {2: 1, 6: 5, 10: 4, 15: 3}), T.Tree(nodes, 1), base, {}, [], 'sum',
+                                    1.0, 10, 4, {'shared': 6}, log=lambda *_: None, restarts=1, pins=({6}, set()),
+                                    bridge=True, kick_threads=threads, **kw)
+                alloc, attrs, steps = s.run()
+                got.append((sorted(alloc.items()), attrs, steps, s.evals if not kw else None))
+            with self.subTest(**kw):
+                self.assertEqual(got[0], got[1])
+
 
 class Strip(unittest.TestCase):
     def search(self, nodes=SEARCH_NODES, base=None, budget=10, **kw):

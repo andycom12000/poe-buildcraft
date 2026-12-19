@@ -36,10 +36,14 @@ seeds):
             rest once per seed of a branch (--forks of them: seed s gives seeds (s-1)*forks+1 ..), the best branch
             kept (search2's forks); its runs record the shared part (prefix) and each branch (branches), and
             their evaluations count all of them
-  ilpfast   ilpst, faster: the newer HiGHS of highspy (plan.solve), the model without travel nodes nothing further
-            out needs (plan.reach_prune), plans solved one at a time until PoB allows one (Plan lazy), and add keys
-            once measured to change nothing measured together (search2 skip_zero, check_zero); a tree planned at
-            before is not planned again (Plan memo)
+  ilpfast   ilpst, faster: plans solved one at a time until PoB allows one (Plan lazy), add keys once measured to
+            change nothing measured together (search2 skip_zero, check_zero), a tree planned at before not
+            planned again (Plan memo), a restart's kicks in --kick-threads threads (search2 kick_threads). lazy
+            changes which plan is taken, so a cell may end elsewhere: judge by the means over cases and starts
+  ilpmax    ilpfast and every other speed-up: the newer HiGHS of highspy and the model without travel nodes
+            nothing further out needs (plan.reach_prune), both the same best value but maybe another plan within
+            the gap; the root node's plan when PoB takes it (Plan early); in a round, no plan that gains the same
+            way as one PoB found missing a constraint (Plan dedupe)
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
@@ -123,13 +127,18 @@ def run_ilp_fork(ctx, start, seed, a):
     return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, forks=fork_seeds(seed, a.forks))
 
 
-def run_ilp_fast(ctx, start, seed, a):
-    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, solver='highs', reach=True, lazy=True,
-                   skip_zero=True, memo=True)
+def run_ilp_fast(ctx, start, seed, a, **more):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, lazy=True, skip_zero=True, memo=True,
+                   kick_threads=a.kick_threads, **more)
+
+
+def run_ilp_max(ctx, start, seed, a):
+    return run_ilp_fast(ctx, start, seed, a, solver='highs', reach=True, early=True, dedupe=True)
 
 
 METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
-           'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork, 'ilpfast': run_ilp_fast}
+           'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork, 'ilpfast': run_ilp_fast,
+           'ilpmax': run_ilp_max}
 
 
 def gem_edits(info, changes):
@@ -225,6 +234,7 @@ def main():
     ap.add_argument('--plan-radius', type=int, default=10)
     ap.add_argument('--plan-solutions', type=int, default=4)
     ap.add_argument('--forks', type=int, default=3, help="ilpsf's branches")
+    ap.add_argument('--kick-threads', type=int, default=4, help="ilpfast's threads for a restart's kicks")
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--out', default='suite')
     ap.add_argument('--report', default=None, help='print the table of an earlier result')
