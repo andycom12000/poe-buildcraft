@@ -905,6 +905,21 @@ class Compare(unittest.TestCase):
         self.assertEqual(sorted(g), ['search2', 'topdown'])
         self.assertEqual([round(x) for x, _ in g['topdown']], [10, 20])
 
+    def test_overall_pools_tasks_over_the_runs_every_method_has(self):
+        def run(task, algo, seed, gain, evals):
+            return {'task': task, 'algo': algo, 'seed': seed, 'final': 100.0 + gain, 'build_value': 100.0,
+                    'evals': evals, 'seconds': evals / 10.0}
+        a = {'runs': [run('p6/zero', 'slow', 1, 10, 1000), run('p6/zero', 'fast', 1, 12, 300),
+                      run('p7/zero', 'slow', 1, 6, 1000), run('p7/zero', 'fast', 1, 4, 300),
+                      run('p7/zero', 'slow', 2, 8, 1000)]}
+        b = {'runs': [run('p8/zero', 'slow', 1, 20, 2000), run('p8/zero', 'fast', 1, 20, 600)]}
+        lines = compare.overall([a, b])
+        self.assertEqual(lines[0], 'all tasks: 3 (3 runs each)')
+        self.assertEqual(lines[1], '  slow         gain +12.00%  evaluations 1333  seconds 133')
+        self.assertEqual(lines[3], '  fast vs slow: mean gain +0.00 points; tasks slow higher 1, fast higher 1, '
+                                   'same 1; evaluations 0.30x, seconds 0.30x')
+        self.assertEqual(compare.overall([b]), [])
+
 
 class Deliver(unittest.TestCase):
     def setUp(self):

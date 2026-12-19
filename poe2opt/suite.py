@@ -16,7 +16,7 @@ build.
 Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
 only difference between the runs of a cell.
 Methods (METHODS; with two or more, each cell gets compare.py's verdict: same compute, enough seeds, gap beyond the
-seeds):
+seeds; with two or more cells, compare.py's means over all of them too):
   search2   the tree search alone (--search2-restarts, default --restarts; shakes as budget.py sets them for the
             budget)
   ilp       search2 with plan.py's planning step whenever the local search is stuck (--restarts, --plan-step,
@@ -207,6 +207,9 @@ def table(doc):
             for i, x in enumerate(names):
                 for y in names[i + 1:]:
                     lines.append('- %s, %s vs %s: %s' % (case, x, y, compare.verdict(x, sums[x], y, sums[y])))
+        pooled = compare.overall([doc])
+        if pooled:
+            lines += [''] + ['- ' + x.strip() for x in pooled]
     return '\n'.join(lines)
 
 
