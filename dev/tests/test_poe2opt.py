@@ -1258,6 +1258,24 @@ class PlanSolve(unittest.TestCase):
         self.assertTrue(taken)
         self.assertEqual([r['plans'] for r in taken[0]['rounds']], [1])
 
+    def test_memo_answers_a_tree_planned_at_before(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        s = plan.Plan(FakePool(base, PLAN_VALUES), t, base, {}, [], 'sum', 1.0, 10, 1, {'shared': 3},
+                      log=lambda *_: None, restarts=0, radius=3, step=2, memo=True)
+        cur = s.evaluate([(base, {})])[0]
+        first = s.plan_step(dict(base), {}, cur)
+        self.assertIsNotNone(first)
+        values, evals = (dict(s.addv), dict(s.remv)), s.evals
+        s.addv, s.remv = {}, {}
+        first[3]['start'] = 1                   # what the caller adds to the answer stays out of the memo
+        again = s.plan_step(dict(base), {}, cur)
+        self.assertEqual(again[:3], first[:3])
+        self.assertNotIn('start', again[3])
+        self.assertEqual((s.addv, s.remv), values)
+        self.assertEqual(s.evals, evals)
+        self.assertEqual((s.plan_log[-1]['solves'], s.plan_log[-1]['memo']), (0, True))
+
 
 if __name__ == '__main__':
     unittest.main()

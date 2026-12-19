@@ -38,7 +38,8 @@ seeds):
             their evaluations count all of them
   ilpfast   ilpst, faster: the newer HiGHS of highspy (plan.solve), the model without travel nodes nothing further
             out needs (plan.reach_prune), plans solved one at a time until PoB allows one (Plan lazy), and add keys
-            once measured to change nothing measured together (search2 skip_zero, check_zero)
+            once measured to change nothing measured together (search2 skip_zero, check_zero); a tree planned at
+            before is not planned again (Plan memo)
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
@@ -124,7 +125,7 @@ def run_ilp_fork(ctx, start, seed, a):
 
 def run_ilp_fast(ctx, start, seed, a):
     return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, solver='highs', reach=True, lazy=True,
-                   skip_zero=True)
+                   skip_zero=True, memo=True)
 
 
 METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,

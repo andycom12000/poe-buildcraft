@@ -35,6 +35,9 @@ improvement is taken.
 class Plan (a search2.Search2): search2's local search, and when it is stuck, a planning step (the values of every
 node within `radius` measured again at the tree, `solutions` plans of at most `step` points, PoB's best allowed
 improvement), then the local search again. Restarts as search2's.
+A planning step depends on the tree alone: every value it uses is measured again there. With `memo`, a step at a tree
+already planned at (kicks and shakes often end on the same tree) gives the same answer and the same node values
+without measuring or solving again.
 
 usage (stages 1 and 2 of the roadmap: how much the linear model thinks is left, what PoB says of its plans, and one
 planning step against search2's local search from the same tree):
@@ -46,6 +49,7 @@ planning step against search2's local search from the same tree):
 Writes <work>/<out>.json.
 """
 import argparse
+import copy
 import json
 import math
 import os
@@ -600,11 +604,12 @@ def tighten(model, meta, results):
 class Plan(search2.Search2):
     """search2 with a planning step when the local search is stuck (module docstring)."""
     def __init__(self, *args, step=10, radius=10, solutions=4, solve_seconds=30.0, plan_penalty=2.0, plan_repairs=2,
-                 solver='scipy', reach=False, lazy=False, **kw):
+                 solver='scipy', reach=False, lazy=False, memo=False, **kw):
         super().__init__(*args, **kw)
         self.step, self.radius, self.solutions = step, radius, solutions
         self.solve_seconds, self.plan_penalty, self.plan_repairs = solve_seconds, plan_penalty, plan_repairs
         self.solver, self.reach, self.lazy = solver, reach, lazy
+        self.memo, self.memo_steps = memo, {}   # with memo: (tree key, step) -> (answer, node values, plan_log entry)
         self.plan_log = []          # per planning step: plans, PoB's verdicts, solver seconds, evaluations
         self.timing.setdefault('solver', 0.0)
 
@@ -702,7 +707,14 @@ class Plan(search2.Search2):
         current tree misses the constraints, as search2's choose: any allowed plan, else the one closest to them if
         closer than the current tree. With lazy, the plans of a round are solved one at a time and the round ends at
         the first one PoB allows: on p8 the plan the model ranks first was the best allowed one whenever it was
-        allowed, and the 4 plans of a round were often the same plan to PoB. The rounds go to plan_log."""
+        allowed, and the 4 plans of a round were often the same plan to PoB. The rounds go to plan_log. With memo, a
+        tree planned at before gives its answer again (the module's note on memo)."""
+        key = (self.key(alloc, attrs), step or self.step) if self.memo else None
+        if key in self.memo_steps:
+            got, values, log = self.memo_steps[key]
+            self.addv, self.remv, self.node_eff, self.repv = (dict(d) for d in values)
+            self.plan_log.append(dict(log, solves=0, evals=0, memo=True))
+            return copy.deepcopy(got)
         e0 = self.evals
         if not measured:
             self.measure(alloc, attrs, cur)
@@ -756,6 +768,9 @@ class Plan(search2.Search2):
             best = closer[1]
         self.plan_log.append({'value': cv, 'step': step or self.step, 'rounds': rounds, 'solves': meta['solves'],
                               'best': best[0] if best else None, 'evals': self.evals - e0})
+        if key is not None:
+            self.memo_steps[key] = (copy.deepcopy(best), tuple(dict(d) for d in (self.addv, self.remv, self.node_eff,
+                                                                                self.repv)), self.plan_log[-1])
         return best
 
     def local(self, alloc, attrs, cur, steps, tag):
