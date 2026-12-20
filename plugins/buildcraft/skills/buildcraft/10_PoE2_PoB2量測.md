@@ -46,7 +46,7 @@
 - **任務獎勵。** 遊戲 API 把任務獎勵放在 `passives.hashes`，是 id 開頭 `QuestFlagRewardPassive` 的隱藏被動（例如 34570 是貝伊拉的 +10% 冰抗，46213、14354 是兩個 +30 精魂）；選項型的選擇在 `passives.skill_overrides`，鍵是 hash，值的 `stats` 是選的那一個〔資料：2026-12-14 起每次匯入存下的 `poe_api_response.json`〕。PoB2 0.27.0 起，任務是 1_0 `tree.lua` 裡標 `isQuestReward=true` 的節點（選項型另標 `isMultipleChoiceVariant=true`，`options` 每項有 `effectId`、`name`、`stats`），匯入時照 API 點進 `<Spec nodes=…>`，選項存成 `<Overrides>` 裡的 `<VariantOverride effectId=… nodeId=…/>`。72 級角色匯入後 16 個任務節點和 API 一樣，生命、能量護盾、精魂、EHP 和 0.26.0 手動補好任務的複本完全一樣〔實測：2026-12-20，PoB2 v0.27.0，同一份 API 回應 0.26.0、0.27.0 各匯入一次〕。
   - **選項比對的 bug。** `ImportPassiveTreeAndJewels` 用選項的名稱比對 API 的 `skill_overrides[…].name`（`option.dn == nodeInfo.name`），取第一個對到的。Goddess of Justice（64768）兩個選項都叫「Goddess of Justice」，所以一律匯入成第一個「30% increased Life Recovery from Flasks」（effect 37114），API 選的「Mana Recovery」是 57480〔資料：v0.27.0 `Classes/ImportTab.lua`、`TreeData/1_0/tree.lua`；實測：2026-12-20 的匯入〕。整棵 1_0 樹的多選節點裡，選項名稱重複的只有 Goddess of Justice 和「Target: Cadigan's Forge」（不是這隻角色的任務，沒看是什麼）〔資料：v0.27.0 `tree.lua`，2026-12-20〕。所以第 4 步用 `stats` 比。
   - **舊的匯入檔。** 0.26.0 以前寫的 XML（攻略碼匯入的也一樣）任務是設定頁的 `quest…` 勾選和 `string=` 選項，`Spec` 裡沒有任務節點；0.27.0 忽略那些設定，不報錯，等於一個任務都沒做（72 級角色 0.26.0 匯入的檔：精魂 0、能量護盾 3,466、生命 1,207，重新匯入後是 100、3,762、1,288）〔實測：2026-12-20，PoB2 v0.27.0 headless〕。要量舊的狀態，在 0.27.0 重新匯入。
-- **上游。** 2026-12-15 回報過任務獎勵（PoB2 issue 2835）和抗性懲罰（2836），2026-12-20 查兩個都還開著。0.27.0 實際上改掉了 2835 的症狀；抗性懲罰還是 -60%；Goddess of Justice 的選項比對是新的 bug，沒回報。
+- **上游。** 2026-12-15 回報過任務獎勵（PoB2 issue 2835）和抗性懲罰（2836），2026-12-20 查兩個都還開著。0.27.0 實際上改掉了 2835 的症狀；抗性懲罰還是 -60%；Goddess of Justice 的選項比對 2026-12-20 回報成 issue 2980。
 
 ## PoB2 怎麼算
 
