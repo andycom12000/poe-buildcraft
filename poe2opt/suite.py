@@ -17,7 +17,8 @@ shortest paths: tree.from_start, roadmap G) and bare (start nodes, ascendancy an
 way: tree.bare_start, roadmap E0; its attribute nodes split among the attributes as pick_split scores best). The edit
 budget counts from the build. Constraints come from the build, or from the
 case's limits file for every start; pins and the keystones allowed come from the build, or for bare from the keep
-file. c2 and seq do not take bare (their gem steps read the build's keystones).
+file: exactly its nodes pinned, only its keystones allowed (an empty one pins nothing and allows none), which every
+bare run is checked against (bare_problems). c2 and seq do not take bare (their gem steps read the build's keystones).
 Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
 only difference between the runs of a cell.
 Methods (METHODS; with two or more, each cell gets compare.py's verdict: same compute, enough seeds, gap beyond the
@@ -152,6 +153,22 @@ def pick_split(srch, alloc, attrs, kind):
         return srch.value(r) - SPLIT_PENALTY * ref * srch.limits.violation(O.con_vector(r, kind))
     best = max(range(len(splits)), key=lambda k: (not short & set(srch.limits.broken(res[k + 1])), score(res[k + 1])))
     return splits[best][0], splits[best][1], score(res[0]), score(res[best + 1])
+
+
+def bare_problems(tr, keep, srch, alloc, limits):
+    """What a search from the bare start got wrong, [] when nothing (roadmap E0): it pins exactly the keep file's
+    nodes (a subset test passes anything with an empty keep file), uses the case's limits file (when it has one), and
+    its tree takes no main-tree keystone the keep file does not list."""
+    out = []
+    more, less = sorted(srch.pinned - set(keep)), sorted(set(keep) - srch.pinned)
+    if more or less:
+        out.append('pins %s that the keep file does not list, misses %s' % (more, less))
+    if limits is not None and srch.limits is not limits:
+        out.append("does not use the case's limits")
+    ks = sorted(i for i in alloc if tr.nodes[i].get('type') == 'Keystone' and not tr.is_asc(i) and i not in keep)
+    if ks:
+        out.append('takes keystones the keep file does not list: %s' % ks)
+    return out
 
 
 def gem_edits(info, changes):
@@ -331,10 +348,9 @@ def main():
                         t = time.time()
                         s, alloc, attrs = METHODS[m](bare_ctx if start == 'bare' else ctx,
                                                      {'scratch': sk, 'zero': zero, 'bare': bare}.get(start), seed, a)
-                        if start == 'bare' and not (set(keep) <= s.pinned
-                                                    and (case_limits is None or s.limits is case_limits)):
-                            raise SystemExit('%s %s: the search did not take the keep file\'s pins or the case\'s '
-                                             'limits' % (case['name'], m))
+                        bad = bare_problems(tr, keep, s, alloc, case_limits) if start == 'bare' else []
+                        if bad:
+                            raise SystemExit('%s %s from bare: %s' % (case['name'], m, '; '.join(bad)))
                         final = s.evaluate([(alloc, attrs)])[0]
                         r = {'task': '%s/%s' % (case['name'], start), 'algo': m, 'seed': seed,
                              'final': s.value(final), 'build_value': s.base_value, 'evals': s.evals,

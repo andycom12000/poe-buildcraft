@@ -587,6 +587,33 @@ class SuiteSearchArgs(unittest.TestCase):
             s, alloc, _ = suite.METHODS[m](ctx, start, 1, a)
             self.assertIn(8, alloc, m)
             self.assertTrue(8 in s.pinned and s.limits is lim, m)
+            self.assertEqual(suite.bare_problems(t, {8: 0}, s, alloc, lim), [], m)
+
+    def test_an_empty_keep_file_pins_nothing_and_takes_no_keystone(self):
+        # K8 behind b3: a keystone worth more than anything, in the build but not in the (empty) keep file. A search
+        # that took the empty set for "not given" would keep the build's keystones and pin K8.
+        import argparse
+        t = T.Tree(SEARCH_NODES + [node(8, 'Keystone', [3])], 1)
+        base = {1: 0, 2: 0, 3: 0, 8: 0}
+        lim = O.Limits({'groups': [{'TotalEHP': 100}]})
+        keep = K.from_dict({'keep': []}, t)
+        self.assertEqual((keep, K.keystones(keep, t)), ({}, set()))
+        ctx = {'pool': FakePool(base, {**SEARCH_VALUES, 8: 100}), 'tr': t, 'alloc': base,
+               'attrs': {}, 'groups': [], 'objective': 'sum', 'budget': 10, 'pool_limits': {'shared': 3},
+               'search_kw': {'pins': (set(keep), set()), 'keystones': K.keystones(keep, t), 'limits': lim}}
+        start = T.bare_start(t, base, {}, keep, 'x')[:2]
+        self.assertEqual(start, ({1: 0}, {}))
+        a = argparse.Namespace(search2_restarts=None, restarts=1, plan_step=2, plan_radius=3, plan_solutions=4,
+                               forks=2)
+        for m in ('search2', 'ilpsf'):
+            s, alloc, _ = suite.METHODS[m](ctx, start, 1, a)
+            self.assertEqual((s.pinned, t.blocked), (set(), {8}), m)
+            self.assertNotIn(8, alloc, m)
+            self.assertEqual(suite.bare_problems(t, keep, s, alloc, lim), [], m)
+        # what a subset test would let through: a pin or a keystone the keep file does not list, other limits
+        s.pinned = {4}
+        self.assertEqual(len(suite.bare_problems(t, keep, s, {**alloc, 8: 0},
+                                             O.Limits({'groups': [{'TotalEHP': 1}]}))), 3)
 
 
 class Nomination(unittest.TestCase):
