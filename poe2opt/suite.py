@@ -36,6 +36,8 @@ seeds; with two or more cells, compare.py's means over all of them too):
             rest once per seed of a branch (--forks of them: seed s gives seeds (s-1)*forks+1 ..), the best branch
             kept (search2's forks); its runs record the shared part (prefix) and each branch (branches), and
             their evaluations count all of them
+  ilpsame   ilpst with only the speed-ups that change no tree: skip_zero, memo and kick_threads (ilpfast without
+            lazy). Every cell should end on ilpst's tree and value; only the evaluations and seconds differ
   ilpfast   ilpst, faster: plans solved one at a time until PoB allows one (Plan lazy), add keys once measured to
             change nothing measured together (search2 skip_zero, check_zero), a tree planned at before not
             planned again (Plan memo), a restart's kicks in --kick-threads threads (search2 kick_threads). lazy
@@ -148,6 +150,11 @@ def run_ilp_fork(ctx, start, seed, a):
     return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, forks=fork_seeds(seed, a.forks))
 
 
+def run_ilp_same(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, skip_zero=True, memo=True,
+                   kick_threads=a.kick_threads)
+
+
 def run_ilp_fast(ctx, start, seed, a, **more):
     return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, lazy=True, skip_zero=True, memo=True,
                    kick_threads=a.kick_threads, **more)
@@ -162,7 +169,8 @@ def run_ilp_max(ctx, start, seed, a):
 
 
 METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
-           'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork, 'ilpfast': run_ilp_fast,
+           'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork, 'ilpsame': run_ilp_same,
+           'ilpfast': run_ilp_fast,
            'ilpmax': run_ilp_max, 'ilpfast4': run_ilp_fast4}
 
 
@@ -262,7 +270,7 @@ def main():
     ap.add_argument('--plan-radius', type=int, default=10)
     ap.add_argument('--plan-solutions', type=int, default=4)
     ap.add_argument('--forks', type=int, default=3, help="ilpsf's branches")
-    ap.add_argument('--kick-threads', type=int, default=4, help="ilpfast's threads for a restart's kicks")
+    ap.add_argument('--kick-threads', type=int, default=4, help="ilpsame's and ilpfast's threads for a restart's kicks")
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--out', default='suite')
     ap.add_argument('--report', default=None, help='print the table of an earlier result')
