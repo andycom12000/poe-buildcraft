@@ -378,6 +378,52 @@ class FakePool:
         return out
 
 
+class CondPool(FakePool):
+    """FakePool where some nodes are worth something only with another node: cond {node: (needs, value)}."""
+    def __init__(self, base, values, cond):
+        super().__init__(base, values)
+        self.cond = cond
+        self.calls = 0
+
+    def map(self, items):
+        out = super().map(items)
+        self.calls += len(items)
+        for (_, q), r in zip(items, out):
+            alloc = {i for i in self.base if i not in q['remove']} | {a[0] for a in q['add']}
+            r['groups'][0]['CombinedDPS'] += sum(v for i, (need, v) in self.cond.items() if i in alloc and need in alloc)
+        return out
+
+
+class SkipZero(unittest.TestCase):
+    def setUp(self):
+        # S1 - a2 - b3 - c4 / a2 - d5 - e6 - f7; f7 is worth 3 only with c4 (a conditional notable)
+        self.t = T.Tree(SEARCH_NODES, 1)
+        self.base = {1: 0, 2: 0}
+        self.pool = CondPool(self.base, {4: 1, 6: 5}, {7: (4, 3)})
+        self.s = search2.Search2(self.pool, self.t, self.base, {}, [], 'sum', 1.0, 10, 3, {'shared': 9},
+                                 log=lambda *_: None, restarts=0, skip_zero=True)
+
+    def test_a_key_measured_nothing_is_checked_with_the_others_and_alone_once_it_changes(self):
+        s = self.s
+        cur = s.evaluate([(self.base, {})])[0]
+        s.refresh(self.base, {}, cur, full=True)
+        f7 = s.add_key(7, 0)
+        self.assertIn(f7, s.zero_keys)                  # nothing without c4
+        self.assertIn(s.add_key(3, 0), s.zero_keys)     # travel
+        # at the same tree (the other states cached): the zero keys go in one evaluation, and stay nothing
+        n = self.pool.calls
+        s.refresh(self.base, {}, cur, full=True)
+        self.assertEqual(self.pool.calls - n, 1)
+        self.assertEqual(s.addv[f7], (0.0, s.zero_vec))
+        # with c4 on the tree, f7 is worth 3: its group changes, it is split down to f7 alone, measured there
+        a = {1: 0, 2: 0, 3: 0, 4: 0}
+        cur = s.evaluate([(a, {})])[0]
+        s.refresh(a, {}, cur, full=True)
+        self.assertEqual(s.addv[f7][0], 3)
+        self.assertNotIn(f7, s.zero_keys)
+        self.assertEqual(s.addv[s.add_key(5, 0)][0], 0)
+
+
 #   S1 - a2 - b3 - c4 (notable, 1)          a2 - d5 - e6 (notable, 5) - f7 (notable, 2)
 #   b3 and d5 are the same kind of node (same modKey)
 SEARCH_NODES = [
@@ -575,6 +621,22 @@ class Kicks(unittest.TestCase):
         self.assertEqual(sorted(alloc), [1, 2, 5, 6, 10, 13, 15])
         self.assertEqual([st.get('kick') for st in steps if st['move'] == 'restart'], [2])
 
+    def test_kicks_in_threads_give_the_same_trees(self):
+        nodes = [n for n in KICK_NODES if n['id'] not in (2, 5)] + [
+            node(2, linked=[1, 3, 7, 10, 13], mk='a'), node(5, linked=[9, 6, 8, 13], mk='c'),
+            node(13, linked=[2, 5, 15], mk='f'), node(15, 'Notable', [13], mk='g')]
+        base = {1: 0, 2: 0, 3: 0, 4: 0, 9: 0, 5: 0, 6: 0}
+        for kw in ({}, {'skip_zero': True}):
+            got = []
+            for threads in (1, 2):
+                s = search2.Search2(FakePool(base, {2: 1, 6: 5, 10: 4, 15: 3}), T.Tree(nodes, 1), base, {}, [], 'sum',
+                                    1.0, 10, 4, {'shared': 6}, log=lambda *_: None, restarts=1, pins=({6}, set()),
+                                    bridge=True, kick_threads=threads, **kw)
+                alloc, attrs, steps = s.run()
+                got.append((sorted(alloc.items()), attrs, steps, s.evals if not kw else None))
+            with self.subTest(**kw):
+                self.assertEqual(got[0], got[1])
+
 
 class Strip(unittest.TestCase):
     def search(self, nodes=SEARCH_NODES, base=None, budget=10, **kw):
@@ -634,8 +696,13 @@ class Forks(unittest.TestCase):
         self.assertEqual(s.rounds['kick'], 1)
 
     def test_each_branch_is_the_run_with_its_seed(self):
-        alone = {sd: self.search(seed=sd) for sd in (1, 2, 3)}
-        s, (alloc, attrs, steps), draws = self.search(forks=[1, 2, 3])
+        for kw in ({}, {'skip_zero': True}):
+            with self.subTest(**kw):
+                self.branches_are_runs(**kw)
+
+    def branches_are_runs(self, **kw):
+        alone = {sd: self.search(seed=sd, **kw) for sd in (1, 2, 3)}
+        s, (alloc, attrs, steps), draws = self.search(forks=[1, 2, 3], **kw)
         # the generators line up: the branches draw what the runs alone drew after restart 1's kicks
         self.assertEqual(draws, alone[1][2] + alone[2][2] + alone[3][2])
         self.assertEqual([b['seed'] for b in s.fork_log], [1, 2, 3])
@@ -654,18 +721,20 @@ class Forks(unittest.TestCase):
         self.assertEqual((s.rounds['kick'], s.rounds['strip']), (1, 3))
 
     def test_every_branch_starts_from_the_same_node_values(self):
-        s = KickSearch().make(bridge=True, strip=True, restarts=4, forks=[1, 2])
+        s = KickSearch().make(bridge=True, strip=True, restarts=4, forks=[1, 2], skip_zero=True)
         seen, loop = [], s.restarts_from
 
         def spy(best, steps, first):
-            seen.append(tuple(dict(d) for d in (s.addv, s.remv, s.repv, s.node_eff)))
+            seen.append(tuple(type(d)(d) for d in (s.addv, s.remv, s.repv, s.node_eff, s.zero_keys)))
             got = loop(best, steps, first)
             s.addv[('junk',)] = (1.0, {})       # what a branch leaves must not reach the next one
             s.remv.clear()
+            s.zero_keys.add(('junk',))
             return got
         s.restarts_from = spy
         s.run()
         self.assertEqual(len(seen), 2)
+        self.assertTrue(seen[0][4])             # skip_zero has keys to carry
         self.assertEqual(seen[0], seen[1])
 
     def test_branch_seeds(self):
@@ -835,6 +904,24 @@ class Compare(unittest.TestCase):
         g = compare.groups(doc)['']
         self.assertEqual(sorted(g), ['search2', 'topdown'])
         self.assertEqual([round(x) for x, _ in g['topdown']], [10, 20])
+
+    def test_overall_pools_tasks_over_the_runs_every_method_has(self):
+        def run(task, algo, seed, gain, evals):
+            return {'task': task, 'algo': algo, 'seed': seed, 'final': 100.0 + gain, 'build_value': 100.0,
+                    'evals': evals, 'seconds': evals / 10.0}
+        a = {'runs': [run('p6/zero', 'slow', 1, 10, 1000), run('p6/zero', 'fast', 1, 12, 300),
+                      run('p7/zero', 'slow', 1, 6, 1000), run('p7/zero', 'fast', 1, 4, 300),
+                      run('p7/zero', 'slow', 2, 8, 1000)]}
+        b = {'runs': [run('p8/zero', 'slow', 1, 20, 2000), run('p8/zero', 'fast', 1, 20, 600)]}
+        lines = compare.overall([a, b])
+        self.assertEqual(lines[0], 'all tasks: 3 (3 runs each)')
+        self.assertEqual(lines[1], '  slow         gain +12.00%  evaluations 1333  seconds 133')
+        self.assertEqual(lines[3], '  fast vs slow: mean gain +0.00 points; tasks slow higher 1, fast higher 1, '
+                                   'same 1; evaluations 0.30x, seconds 0.30x')
+        self.assertEqual(compare.overall([b]), [])
+        c = {'runs': [run('p6/zero', 'other', 1, 0, 100)]}
+        self.assertEqual(compare.overall([a, b, c]), [])  # other ran one task: nothing left to pool
+        self.assertEqual(compare.overall([a, b, c], {'slow', 'fast'})[0], 'all tasks: 3 (3 runs each)')
 
 
 class Deliver(unittest.TestCase):
@@ -1118,6 +1205,26 @@ class PlanModel(unittest.TestCase):
         cand[7] = [(0, None, (0.0, dict(zero, TotalEHP=5.0)))]
         self.assertEqual(plan.prune(t, {1: 0, 2: 0}, cand, 100.0), set())
 
+    def test_travel_nodes_no_further_node_needs_are_left_out(self):
+        #   S1 - a2 - b3 - c4 (worth 5)
+        #         \- d5 - e6 -/
+        # c4 hangs on b3, closer to the start; d5 - e6, worth nothing, leads nowhere a plan can use (e6 is as far as
+        # c4), though prune keeps it: both its ends touch useful places
+        t = T.Tree([node(1, 'ClassStart', [2]), node(2, linked=[1, 3, 5]), node(3, linked=[2, 4]),
+                    node(4, 'Notable', [3, 6]), node(5, linked=[2, 6]), node(6, linked=[5, 4])], 1)
+        zero = {f: 0.0 for f in O.con_vector(PLAN_BASE)}
+        cand = {i: [(0, None, (0.0, zero))] for i in (3, 5, 6)}
+        cand[4] = [(0, None, (5.0, zero))]
+        self.assertEqual(plan.prune(t, {1: 0, 2: 0}, cand, 100.0), set())
+        self.assertEqual(plan.reach_prune(t, {1: 0, 2: 0}, cand, 100.0, [0]), {5, 6})
+        self.assertEqual(sorted(cand), [3, 4, 5, 6])          # the states taken off are gone from cand too
+        self.assertEqual((cand[5], cand[6]), ([], []))
+        # with an edit budget, a node of the build's tree gives an edit back: it stays, and so does the way to it
+        cand = {i: [(0, None, (0.0, zero))] for i in (3, 5, 6)}
+        cand[4] = [(0, None, (5.0, zero))]
+        self.assertEqual(plan.reach_prune(t, {1: 0, 2: 0}, cand, 100.0, [0], ({1: 0, 2: 0, 5: 0, 6: 0}, {}, 4)),
+                         set())
+
     def test_objective_is_the_sum_of_log_ratios(self):
         base = {1: 0, 2: 0, 3: 0, 4: 0}
         _, (m, meta) = plan_model(base, PLAN_VALUES, {'shared': 3}, 2)
@@ -1206,6 +1313,89 @@ class PlanSolve(unittest.TestCase):
         alloc, _, _ = s.run()
         self.assertEqual(sorted(alloc), [1, 2, 5, 6])
         self.assertTrue(any(p['best'] for p in s.plan_log))
+
+    def test_lazy_plans_stop_at_the_first_one_pob_allows(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        s = plan.Plan(FakePool(base, PLAN_VALUES), t, base, {}, [], 'sum', 1.0, 10, 1, {'shared': 3},
+                      log=lambda *_: None, restarts=0, radius=3, step=2, lazy=True, reach=True,
+                      skip_zero=True)
+        alloc, _, _ = s.run()
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6])
+        taken = [p for p in s.plan_log if p['best']]
+        self.assertTrue(taken)
+        self.assertEqual([r['plans'] for r in taken[0]['rounds']], [1])
+
+    def test_memo_answers_a_tree_planned_at_before(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        s = plan.Plan(FakePool(base, PLAN_VALUES), t, base, {}, [], 'sum', 1.0, 10, 1, {'shared': 3},
+                      log=lambda *_: None, restarts=0, radius=3, step=2, memo=True)
+        cur = s.evaluate([(base, {})])[0]
+        first = s.plan_step(dict(base), {}, cur)
+        self.assertIsNotNone(first)
+        values, evals = (dict(s.addv), dict(s.remv)), s.evals
+        s.addv, s.remv = {}, {}
+        first[3]['start'] = 1                   # what the caller adds to the answer stays out of the memo
+        again = s.plan_step(dict(base), {}, cur)
+        self.assertEqual(again[:3], first[:3])
+        self.assertNotIn('start', again[3])
+        self.assertEqual((s.addv, s.remv), values)
+        self.assertEqual(s.evals, evals)
+        self.assertEqual((s.plan_log[-1]['solves'], s.plan_log[-1]['memo']), (0, True))
+
+    def test_early_takes_a_plan_pob_allows_and_finds_better(self):
+        # the solver is scipy's, asked as highs would ask at the end of the root node
+        asked, real = [], plan.solve
+
+        def solve(model, seconds=30.0, solver='scipy', early=None):
+            x, status = real(model, seconds, 'scipy')
+            if early is None or x is None:
+                return x, status
+            asked.append(early(x))
+            return x, 'early' if asked[-1] else status
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        plan.solve = solve
+        try:
+            s = plan.Plan(FakePool(base, PLAN_VALUES), t, base, {}, [], 'sum', 1.0, 10, 1, {'shared': 3},
+                          log=lambda *_: None, restarts=0, radius=3, step=2, lazy=True, early=True)
+            alloc, _, _ = s.run()
+        finally:
+            plan.solve = real
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6])
+        self.assertEqual(asked[0], True)
+        self.assertEqual(asked[-1], False)          # at the end nothing better is left
+        self.assertEqual([p['early'] for p in s.plan_log], [1, 0])
+
+    def test_equal_attribute_switches_come_in_one_order(self):
+        #   S1 - a2 - a3: both attribute nodes on Strength, Intelligence worth 1, one switch allowed (step 1)
+        nodes = [node(1, 'ClassStart', [2]),
+                 node(2, linked=[1, 3], attr=True, options=['Strength', 'Dexterity', 'Intelligence']),
+                 node(3, linked=[2], attr=True, options=['Strength', 'Dexterity', 'Intelligence'])]
+        t = T.Tree(nodes, 1)
+        cvec = O.con_vector(PLAN_BASE)
+        zero = {f: 0.0 for f in cvec}
+        alloc, attrs = {1: 0, 2: 0, 3: 0}, {2: 'Strength', 3: 'Strength'}
+        for sym in (False, True):
+            m, meta = plan.plan_model(t, alloc, attrs, 100.0, cvec, PLAN_LIMITS, {'shared': 3}, [0], set(),
+                                      lambda i, md, o: (1.0 if o == 'Intelligence' else 0.0, zero),
+                                      lambda i: (0.0, zero), 1, 2, sym=sym)
+            self.assertEqual(len(plan.attr_order(t, m, meta['states'], meta['by_node'], meta['vec_coef'], set(),
+                                                 None)), 1)
+            if sym:
+                x = plan.plans(t, m, meta, 1)[0][1]
+                self.assertEqual(plan.decode(meta, alloc, attrs, x)[1], {2: 'Intelligence', 3: 'Strength'})
+
+    def test_dedupe_runs_as_without_on_a_small_tree(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        got = []
+        for dd in (False, True):
+            s = plan.Plan(FakePool(base, PLAN_VALUES), t, base, {}, [], 'sum', 1.0, 10, 1, {'shared': 3},
+                          log=lambda *_: None, restarts=0, radius=3, step=2, lazy=True, dedupe=dd)
+            got.append(sorted(s.run()[0]))
+        self.assertEqual(got, [[1, 2, 5, 6]] * 2)
 
 
 if __name__ == '__main__':

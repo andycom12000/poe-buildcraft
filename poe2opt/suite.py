@@ -16,7 +16,7 @@ build.
 Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
 only difference between the runs of a cell.
 Methods (METHODS; with two or more, each cell gets compare.py's verdict: same compute, enough seeds, gap beyond the
-seeds):
+seeds; with two or more cells, compare.py's means over all of them too):
   search2   the tree search alone (--search2-restarts, default --restarts; shakes as budget.py sets them for the
             budget)
   ilp       search2 with plan.py's planning step whenever the local search is stuck (--restarts, --plan-step,
@@ -36,6 +36,24 @@ seeds):
             rest once per seed of a branch (--forks of them: seed s gives seeds (s-1)*forks+1 ..), the best branch
             kept (search2's forks); its runs record the shared part (prefix) and each branch (branches), and
             their evaluations count all of them
+  ilpsame   ilpst with only the speed-ups that change no tree: skip_zero, memo and kick_threads (ilpfast without
+            lazy). Every cell should end on ilpst's tree and value; only the evaluations and seconds differ
+  ilpfast   ilpst, faster: plans solved one at a time until PoB allows one (Plan lazy), add keys once measured to
+            change nothing measured together (search2 skip_zero, check_zero), a tree planned at before not
+            planned again (Plan memo), a restart's kicks in --kick-threads threads (search2 kick_threads). lazy
+            changes which plan is taken, so a cell may end elsewhere: judge by the means over cases and starts
+  ilpfast4  ilpfast whose planning step looks only 4 new nodes out (radius 4, --plan-radius ignored): a smaller model
+            and fewer node values to measure. Replaying the planning models of p6, p7 and p8 from zero, no best plan
+            took a new node further out than 4 (one of p8's 5), and the models without those were solved about 3
+            times as fast; ties may go another way, so a cell may end elsewhere: judge by the means
+  ilpmax    ilpfast and every other speed-up: the newer HiGHS of highspy and the model without travel nodes
+            nothing further out needs (plan.reach_prune), both the same best value but maybe another plan within
+            the gap; the root node's plan when PoB takes it (Plan early); in a round, no plan that gains the same
+            way as one PoB found missing a constraint (Plan dedupe)
+Each run also records, without changing anything: its planning steps (plan_log: each step's wall seconds, its
+measuring and its solves, each plan's predicted value against PoB's), the solves a limit stopped (solve_limit_hits: a solve the time limit stops depends on the
+machine), the first local search (first_local) and each restart's wall seconds and evaluations (phases). The solver
+seconds (solver_seconds) add up the kick threads, so with kick_threads they can exceed the wall clock.
 Timing: luajit processes this command did not start are counted before the first run and after the last; when there
 are any, the seconds are only a reference (poe2opt/CLAUDE.md). At most 8 workers (engine.MAX_WORKERS).
 After the searches, the best tree of each cell and method is written, linted and reloaded by PoB.
@@ -56,6 +74,18 @@ import compare  # noqa: E402
 import gems  # noqa: E402
 
 UNLIMITED = 10 ** 6
+# a planning step's fields kept in the result (plan.Plan.plan_log): seconds are the step's own thread's wall clock
+PLAN_FIELDS = ('step', 'best', 'value', 'solves', 'evals', 'memo', 'seconds', 'measure_seconds', 'measure_evals',
+               'solve_seconds', 'max_solve', 'limit_hits')
+
+
+def plan_results(step):
+    """[[repair round, the model's predicted value, PoB's value, constraints PoB found missed]] of a planning step's
+    plans; none for a step memo answered (its plans were the earlier step's)."""
+    if step.get('memo'):
+        return []
+    return [[k, round(r['predicted'], 1), round(r['pob'], 1), r['broken']]
+            for k, rnd in enumerate(step.get('rounds', ())) for r in rnd['results']]
 
 
 def shake_for(budget):
@@ -93,7 +123,8 @@ def run_ilp(ctx, start, seed, a, **kw):
     s = plan.Plan(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
                   ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
                   budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.restarts, shake=shake_for(ctx['budget']),
-                  seed=seed, cache={}, step=a.plan_step, radius=a.plan_radius, solutions=a.plan_solutions, **kw)
+                  seed=seed, cache={}, step=a.plan_step, radius=kw.pop('radius', a.plan_radius),
+                  solutions=a.plan_solutions, **kw)
     alloc, attrs, _ = s.run()
     return s, alloc, attrs
 
@@ -119,8 +150,28 @@ def run_ilp_fork(ctx, start, seed, a):
     return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, forks=fork_seeds(seed, a.forks))
 
 
+def run_ilp_same(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, skip_zero=True, memo=True,
+                   kick_threads=a.kick_threads)
+
+
+def run_ilp_fast(ctx, start, seed, a, **more):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, strip=True, lazy=True, skip_zero=True, memo=True,
+                   kick_threads=a.kick_threads, **more)
+
+
+def run_ilp_fast4(ctx, start, seed, a):
+    return run_ilp_fast(ctx, start, seed, a, radius=4)
+
+
+def run_ilp_max(ctx, start, seed, a):
+    return run_ilp_fast(ctx, start, seed, a, solver='highs', reach=True, early=True, dedupe=True)
+
+
 METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
-           'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork}
+           'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork, 'ilpsame': run_ilp_same,
+           'ilpfast': run_ilp_fast,
+           'ilpmax': run_ilp_max, 'ilpfast4': run_ilp_fast4}
 
 
 def gem_edits(info, changes):
@@ -189,6 +240,9 @@ def table(doc):
             for i, x in enumerate(names):
                 for y in names[i + 1:]:
                     lines.append('- %s, %s vs %s: %s' % (case, x, y, compare.verdict(x, sums[x], y, sums[y])))
+        pooled = compare.overall([doc])
+        if pooled:
+            lines += [''] + ['- ' + x.strip() for x in pooled]
     return '\n'.join(lines)
 
 
@@ -216,6 +270,7 @@ def main():
     ap.add_argument('--plan-radius', type=int, default=10)
     ap.add_argument('--plan-solutions', type=int, default=4)
     ap.add_argument('--forks', type=int, default=3, help="ilpsf's branches")
+    ap.add_argument('--kick-threads', type=int, default=4, help="ilpsame's and ilpfast's threads for a restart's kicks")
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--out', default='suite')
     ap.add_argument('--report', default=None, help='print the table of an earlier result')
@@ -284,6 +339,14 @@ def main():
                             r['plan_steps'] = len(s.plan_log)
                             r['plan_taken'] = sum(1 for x in s.plan_log if x['best'])
                             r['plan_evals'] = sum(x['evals'] for x in s.plan_log)
+                            # record only: per planning step, and the solves a limit stopped (machine-dependent)
+                            r['solve_limit_hits'] = sum(x.get('limit_hits', 0) for x in s.plan_log)
+                            r['plan_log'] = [dict({k: x.get(k) for k in PLAN_FIELDS}, plans=plan_results(x))
+                                             for x in s.plan_log]
+                        if getattr(s, 'first_local', None) is not None:
+                            r['first_local'] = s.first_local
+                        if getattr(s, 'phase_log', None) is not None:
+                            r['phases'] = s.phase_log
                         if getattr(s, 'fork_log', None) is not None:
                             r['prefix'] = s.prefix
                             r['branches'] = s.fork_log
@@ -299,7 +362,9 @@ def main():
                         print('%-12s %-8s seed %d: %+.2f%%, %d evals, %.1fs%s%s' % (
                             r['task'], m, seed, 100.0 * (r['final'] / r['build_value'] - 1), r['evals'],
                             r['seconds'], ' (solver %.1fs)' % r['solver_seconds'] if 'solver_seconds' in r else '',
-                            '' if r['allowed'] else ' (breaks a constraint)'), flush=True)
+                            '' if r['allowed'] else ' (breaks a constraint)') + (
+                            ' (%d solves stopped by a limit)' % r['solve_limit_hits'] if r.get('solve_limit_hits')
+                            else ''), flush=True)
     after = luajit_count()
     search_seconds = time.time() - t0
 
