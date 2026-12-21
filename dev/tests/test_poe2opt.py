@@ -82,6 +82,14 @@ class TreeRules(unittest.TestCase):
         self.assertEqual(tr().paths_from(alloc, 0, 3)[6], [6])
         self.assertNotIn(6, tr().paths_from(alloc, 2, 3))
 
+    def test_empty_weapon_set_grows_from_shared(self):
+        # a weapon set with no nodes yet may hang its first node on any shared node, not only on the class start
+        alloc = {1: 0, 2: 0}
+        self.assertEqual(sorted(tr().paths_from(alloc, 2, 3)), [3, 4, 5, 7])
+        self.assertEqual(tr().paths_from(alloc, 2, 3)[4], [3, 4])
+        self.assertEqual(tr().frontier(alloc, 1), {3, 5})
+        self.assertEqual(tr().reach(alloc)[2], {1, 2})
+
     def test_paths_never_pass_a_keystone(self):
         self.assertNotIn(8, tr().paths_from({1: 0, 2: 0, 5: 0}, 0, 3))
 

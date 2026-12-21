@@ -61,7 +61,10 @@ class Tree:
         return seen
 
     def reach(self, alloc):
-        """{mode: set of allocated main-tree nodes reachable for a node of that mode}, plus 'asc'."""
+        """{mode: set of allocated main-tree nodes reachable for a node of that mode} for shared and every weapon set,
+        plus 'asc'. A weapon set with no nodes yet reaches what shared does, so paths_from, frontier and nearest_path
+        may start it from any shared node (roadmap E0: when it grew only from the class start, weapon set 2 never got
+        a node from the bare start)."""
         adj, main = self.adj, self.main_set
         r0 = {i for i in self.class_starts if i in alloc}
         q = list(r0)
@@ -81,6 +84,8 @@ class Tree:
                         rk.add(v)
                         q.append(v)
             r[k] = rk
+        for k in (1, 2, 3):
+            r.setdefault(k, set(r0))
         asc = self.asc_set - self.start_set
         ra = {i for i in self.asc_starts if i in alloc}
         q = list(ra)
