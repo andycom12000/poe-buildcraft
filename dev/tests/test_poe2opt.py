@@ -516,6 +516,10 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.verdict(ChaosResist=10), 'read')
         self.assertEqual(self.verdict(), 'blind')
 
+    def test_a_pin_leaves_the_list_only_when_it_is_scored(self):
+        got = {1: ('scored', 1, {}), 2: ('read', 0, {}), 3: ('blind', 0, {}), 4: ('blind', 0, {})}
+        self.assertEqual(coverage.pins({1, 2, 3, 9}, got), [2, 3])
+
 
 class FakePool:
     """Evaluates a tree as the sum of its nodes' values, the way the worker would answer (differences from the base);

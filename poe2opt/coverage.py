@@ -64,10 +64,11 @@ def gap(n):
     return 'unread' if n.get('unknown') else 'partly' if n.get('extra') else ''
 
 
-def pins(srch, got):
-    """The nodes a search would have to be told to keep: those it pins because their value is not to be trusted (a line
-    PoB does not read, or a leaf that changes nothing), less those that are scored all the same."""
-    return sorted(i for i in srch.pinned if i in got and got[i][0] != 'scored')
+def pins(pinned, got):
+    """The nodes a search would have to be told to keep: those the plain evaluation pins because their value is not to
+    be trusted (a line PoB does not read, or a leaf that changes nothing) and `got` does not score. pinned: the same
+    list before and after, since a new evaluation also stops pinning a leaf it merely sees something move for."""
+    return sorted(i for i in pinned if i in got and got[i][0] != 'scored')
 
 
 def lines(tr, alloc, before, after=None):
@@ -139,7 +140,7 @@ def main(argv=None):
             print('fixed conditions this tree does not bear out: ' + '; '.join(off))
     if s1 and s1.limits.floors:
         print('limits it misses: %s' % (', '.join(s1.limits.broken(s1.base)) or 'none'))
-    kept = [pins(s0, before)] + ([pins(s1, after)] if s1 else [])
+    kept = [pins(s0.pinned, before)] + ([pins(s0.pinned, after)] if s1 else [])
     print('pinned without a score: %s' % ' -> '.join(str(len(k)) for k in kept))
     print('  still: ' + ', '.join('%s (ws%d)' % (tr.nodes[i].get('dn'), st['alloc'][i]) for i in kept[-1]))
     print('\n'.join(lines(tr, st['alloc'], before, after)))
