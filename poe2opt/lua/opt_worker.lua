@@ -374,7 +374,8 @@ end
 -- What a skill inflicts, from the output of its own calculation. HitRate is the hits per second PoB's own trigger
 -- code counts for the skill (CalcTriggers calcAilmentEnergy), before the ones that miss.
 local AILMENT_FIELDS = { "HitChance", "ShockChance", "ShockDuration", "IgniteChancePerHit", "IgniteDuration",
-	"FreezeBuildupAvg", "FreezeDurationMod", "ChillChanceOnHit", "ChillDuration", "CurrentShock", "CurrentChill" }
+	"FreezeBuildupAvg", "FreezeDurationMod", "ChillChanceOnHit", "ChillDuration", "CurrentShock", "CurrentChill",
+	"CritChance" }
 
 local function ailmentInfo(out)
 	local r = { HitRate = (out.HitSpeed or out.Speed or 0) * (out.DpsMultiplier or 1) }

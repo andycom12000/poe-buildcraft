@@ -484,10 +484,12 @@ class Uptime(unittest.TestCase):
                 uptime.Model(bad, [1, 2], names)
 
     def test_check_names_what_the_tree_does_not_do(self):
-        both = uptime_answer(ChillChanceOnHit=100, IgniteChancePerHit=100)
+        both = uptime_answer(ChillChanceOnHit=100, IgniteChancePerHit=100, CritChance=30)
         self.assertEqual(uptime.check(both, None), [])
-        self.assertEqual(uptime.check(uptime_answer(ChillChanceOnHit=100), None),
+        self.assertEqual(uptime.check(uptime_answer(ChillChanceOnHit=100, CritChance=30), None),
                          ['ignited recently 0% of the time, taken as always'])
+        rare = uptime_answer(ChillChanceOnHit=100, IgniteChancePerHit=100, CritChance=5)     # 8 hits in 4 s
+        self.assertEqual(uptime.check(rare, None), ['crit recently 34% of the time, taken as always'])
         both['model']['config'] = dict(uptime.CONFIG, conditionEnemyChilled=False)
         self.assertEqual(uptime.check(both, None), ['chilled 100% of the time, taken as never'])
 

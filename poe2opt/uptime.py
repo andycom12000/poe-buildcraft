@@ -14,7 +14,9 @@ States
           gains none, and every freeze adds 500% to the threshold for 14 seconds, stacking. Here the buildup is
           continuous instead of hit by hit, so that a small gain in buildup is a small gain in time frozen. Frozen
           and "Recently frozen" are taken as one state: a freeze lasts the same 4 seconds "Recently" does.
-  chill, ignite  taken as the model file says (`config`); check() says when a tree's own numbers do not bear that out.
+  chill, ignite, crit  taken as the model file says (`config`); check() says when a tree's own numbers do not bear that
+          out. A critical hit Recently is among them because PoB's default is none: a search then takes the nodes for
+          "if you haven't dealt a Critical Hit Recently", which a build that hits several times a second never has.
 The objective: the shock states' values (each a full PoB calculation) averaged by time, times 1 + frozen share x what
 frozen adds in the freshly shocked state. So one approximation is made: that being frozen multiplies the damage
 equally in the three shock states.
@@ -41,7 +43,8 @@ FROZEN, FROZEN_RECENTLY = 'conditionEnemyFrozen', 'conditionFrozenEnemyRecently'
 FRESH = {SHOCKED: True, SHOCKED_RECENTLY: True, FROZEN: False, FROZEN_RECENTLY: False}
 # on top of FRESH, in the order of the answer's `scenes`
 SCENES = ({SHOCKED_RECENTLY: False}, {SHOCKED: False, SHOCKED_RECENTLY: False}, {FROZEN: True, FROZEN_RECENTLY: True})
-CONFIG = {'conditionEnemyChilled': True, 'conditionChilledEnemyRecently': True, 'conditionIgnitedEnemyRecently': True}
+CONFIG = {'conditionEnemyChilled': True, 'conditionChilledEnemyRecently': True, 'conditionIgnitedEnemyRecently': True,
+          'conditionCritRecently': True}
 
 
 class Model:
@@ -160,7 +163,8 @@ def expected(res, value, cycle):
 
 FIXED = (('chilled', 'conditionEnemyChilled', 'ChillChanceOnHit', 'ChillDuration'),
          ('chilled recently', 'conditionChilledEnemyRecently', 'ChillChanceOnHit', None),
-         ('ignited recently', 'conditionIgnitedEnemyRecently', 'IgniteChancePerHit', None))
+         ('ignited recently', 'conditionIgnitedEnemyRecently', 'IgniteChancePerHit', None),
+         ('crit recently', 'conditionCritRecently', 'CritChance', None))
 
 
 def check(res, cycle, least=0.9):
