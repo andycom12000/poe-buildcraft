@@ -80,6 +80,7 @@ import compare  # noqa: E402
 import gems  # noqa: E402
 import keep as K  # noqa: E402
 import objective as O  # noqa: E402
+import uptime  # noqa: E402
 
 UNLIMITED = 10 ** 6
 # a planning step's fields kept in the result (plan.Plan.plan_log): seconds are the step's own thread's wall clock
@@ -367,10 +368,15 @@ def main():
             if case.get('limits'):
                 case_limits = O.Limits.load(os.path.join(cfg['fixtures'], case['limits']), ctx['objective'])
                 ctx['search_kw'] = {'limits': case_limits}
+            model = None
+            if case.get('model'):
+                model = uptime.Model.load(os.path.join(cfg['fixtures'], case['model']), groups, summ)
+                ctx['search_kw'] = dict(ctx.get('search_kw', {}), model=model)
+                print('%s: conditions from %s' % (case['name'], case['model']), flush=True)
             print('%s: limits %s' % (case['name'], 'from ' + case['limits'] if case_limits else 'relative to the build'),
                   flush=True)
             ref = Search(pool, tr, st['alloc'], st['attrs'], groups, ctx['objective'], 1.0, budget, 7, pool_limits,
-                         log=lambda *_: None, limits=case_limits)
+                         log=lambda *_: None, limits=case_limits, model=model)
             ctx['ref'] = ref
             sk = skeleton(tr, st['alloc'], st['attrs'], ref.pinned)
             zero = None
@@ -409,8 +415,13 @@ def main():
                         r = {'task': '%s/%s' % (case['name'], start), 'algo': m, 'seed': seed,
                              'final': s.value(final), 'build_value': s.base_value, 'evals': s.evals,
                              'seconds': round(time.time() - t, 1), 'edits': s.edits(alloc, attrs),
-                             'allowed': not s.limits.broken(final),
+                             'allowed': not s.limits.broken(final), 'broken': s.limits.broken(final),
                              'lint_errors': len([f for f in L.structural(tr, alloc, attrs) if f[0] == L.ERROR])}
+                        if final.get('extra'):
+                            r['floors'] = final['extra']
+                        if model:
+                            cy = O.cycle(final) if ctx['objective'] == 'orb' else None
+                            r['shares'], r['off'] = uptime.shares(final, cy), uptime.check(final, cy)
                         if 'solver' in s.timing:
                             r['solver_seconds'] = round(s.timing['solver'], 1)
                         if hasattr(s, 'plan_log'):
@@ -436,7 +447,7 @@ def main():
                         if r['allowed'] and (key not in best or r['final'] > best[key]['final']):
                             best[key] = r
                             kept[key] = (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits,
-                                         s.limits, gem_changes, ctx.get('gem_info'))
+                                         s.limits, gem_changes, ctx.get('gem_info'), s.ask)
                         print('%-12s %-8s seed %d: %+.2f%%, %d evals, %.1fs%s%s' % (
                             r['task'], m, seed, 100.0 * (r['final'] / r['build_value'] - 1), r['evals'],
                             r['seconds'], ' (solver %.1fs)' % r['solver_seconds'] if 'solver_seconds' in r else '',
@@ -448,7 +459,7 @@ def main():
 
     checks = []
     for key, (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits, limits, gem_changes,
-              gem_info) in kept.items():
+              gem_info, ask) in kept.items():
         out = os.path.join(cfg['work'], '%s_%s_%s_%s.xml' % (a.out, case['name'], key[0].split('/')[1], key[1]))
         new = buildxml.write_spec(xml, spec, alloc, attrs, title='poe2opt %s %s' % key)
         if gem_changes:
@@ -456,7 +467,7 @@ def main():
                                     gem_edits(gem_info, gem_changes))
         buildxml.save(out, new)
         errs, rel, reload = check_file(cfg, tr, out, path, pool_limits, groups, final, log_name='suite_check.log',
-                                       full=True)
+                                       full=True, ask=ask)
         if gem_changes is not None:
             # gems changed: every field must match, and the constraints must hold on what PoB reloads
             rel = max(rel, gems.max_rel_diff(final, reload)[0])

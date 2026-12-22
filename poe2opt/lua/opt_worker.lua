@@ -9,7 +9,7 @@
 -- Commands (field "cmd")
 --   load   {path}                         load a single-loadout build file; answers the build summary
 --   tree   {}                             every passive node: id, type, name, stats, links, flags
---   eval   {add, remove, gems, groups, ehp, accel}
+--   eval   {add, remove, gems, groups, ehp, accel, extra, config, scenes, ailments}
 --          add     [[id, mode, attr], ...]  mode 0 shared, 1/2/3 weapon set; attr "Strength"/"Dexterity"/
 --                                         "Intelligence" for an attribute node, or null
 --          remove  [id, ...]               allocated nodes to drop (a node whose mode or attribute changes is in
@@ -20,6 +20,14 @@
 --          ehp     compute EHP in the first group's calculation
 --          accel   null, or a table of PoB accelerate flags
 --          reset   start a new calculator first (accelerated calls otherwise reuse the previous call's environment)
+--          extra   [field, ...] more fields of the first group's output, answered as `extra` (a floor of a limits
+--                  file, objective.Limits); an unlimited one (Chaos Inoculation's chaos hit) is answered as 1e6
+--          config  {var: value} config inputs for every calculation of this call in place of the build's (false: off)
+--          scenes  [{var: value}, ...] the groups once more per entry, with these on top of `config` and without EHP,
+--                  answered as `scenes` [{groups}, ...] (uptime.py: the enemy not shocked, frozen, ...)
+--          ailments [socket group index, ...] what each skill inflicts and how often it hits, under `config`,
+--                  answered as `ailments` in the same order (uptime.py)
+--          model   answered as it came: what the objective needs to weigh the scenes (uptime.py)
 --   gems   {groups}                       the socket groups and their gems; for the groups asked, every support
 --                                         PoB lets support one of their active skills, with its stats no stat map knows
 --                                         and the build's config inputs that only it reads
@@ -85,8 +93,10 @@ local OUT_FIELDS = {
 local baseDBs                 -- { player, enemy, minion } DBs of the loaded build, made on first use
 local reuseEnv                -- the environment the reuse levels rebuild
 
+local configs = { }           -- config inputs changed for a calculation -> their mod lists (configFor)
+
 local function resetCalc()
-	baseDBs, reuseEnv = nil, nil
+	baseDBs, reuseEnv, configs = nil, nil, { }
 end
 
 local function calcEnv(override, skipEHP, level)
@@ -304,8 +314,89 @@ local function gemInfo(cmd)
 	return { groups = groups, candidates = candidates }
 end
 
+-- Config inputs changed for a calculation (cmd.config, cmd.scenes). The mod lists PoB builds from the config are made
+-- once per set of changes; what the calculation levels cache of a loaded build is kept per set too.
+
+local function configFor(over)
+	local keys = { }
+	for k, v in pairs(over) do keys[#keys + 1] = k .. "=" .. tostring(v) end
+	table.sort(keys)
+	local key = table.concat(keys, ";")
+	if configs[key] then return configs[key] end
+	local ct = build.configTab
+	local input = ct.configSets[ct.activeConfigSetId].input
+	assert(input == ct.input, "config: the active config set is not the one the calculation reads")
+	local known = { }
+	for _, v in ipairs(require("Modules.ConfigOptions")) do if v.var then known[v.var] = true end end
+	local c = { input = { }, old = { } }
+	for k, v in pairs(over) do
+		assert(known[k], "config: PoB has no option " .. k)
+		c.input[k] = v or nil
+		c.old[k] = input[k]
+	end
+	local mods, enemyMods = ct.modList, ct.enemyModList
+	for k in pairs(over) do input[k] = c.input[k] end
+	local ok, err = pcall(ct.BuildModList, ct)
+	c.modList, c.enemyModList = ct.modList, ct.enemyModList
+	for k in pairs(over) do input[k] = c.old[k] end
+	ct.modList, ct.enemyModList = mods, enemyMods
+	if not ok then error(err, 0) end
+	c.keys = over
+	configs[key] = c
+	return c
+end
+
+-- fn() with the config of `over` in place of the build's
+local function withConfig(over, fn)
+	if not over or not next(over) then return fn() end
+	local c = configFor(over)
+	local ct = build.configTab
+	local mods, enemyMods, input = ct.modList, ct.enemyModList, ct.input
+	local dbs, env = baseDBs, reuseEnv
+	for k in pairs(c.keys) do input[k] = c.input[k] end
+	ct.modList, ct.enemyModList = c.modList, c.enemyModList
+	baseDBs, reuseEnv = c.baseDBs, c.reuseEnv
+	local ok, err = pcall(fn)
+	c.baseDBs, c.reuseEnv = baseDBs, reuseEnv
+	baseDBs, reuseEnv = dbs, env
+	ct.modList, ct.enemyModList = mods, enemyMods
+	for k in pairs(c.keys) do input[k] = c.old[k] end
+	if not ok then error(err, 0) end
+end
+
+local UNLIMITED = 1e6
+
+local function limited(v)
+	if type(v) ~= "number" or v ~= v then return nil end
+	return math.max(-UNLIMITED, math.min(UNLIMITED, v))
+end
+
+-- What a skill inflicts, from the output of its own calculation. HitRate is the hits per second PoB's own trigger
+-- code counts for the skill (CalcTriggers calcAilmentEnergy), before the ones that miss.
+local AILMENT_FIELDS = { "HitChance", "ShockChance", "ShockDuration", "IgniteChancePerHit", "IgniteDuration",
+	"FreezeBuildupAvg", "FreezeDurationMod", "ChillChanceOnHit", "ChillDuration", "CurrentShock", "CurrentChill" }
+
+local function ailmentInfo(out)
+	local r = { HitRate = (out.HitSpeed or out.Speed or 0) * (out.DpsMultiplier or 1) }
+	for _, k in ipairs(AILMENT_FIELDS) do r[k] = limited(out[k]) end
+	return r
+end
+
+local function merged(a, b)
+	local r = { }
+	for k, v in pairs(a or { }) do r[k] = v end
+	for k, v in pairs(b or { }) do r[k] = v end
+	return r
+end
+
 local function evaluate(cmd)
 	local spec = build.spec
+	for _, k in ipairs({ "extra", "config", "scenes", "ailments", "model" }) do
+		if cmd[k] == json.null then cmd[k] = nil end
+	end
+	local accel = cmd.accel ~= json.null and cmd.accel or nil
+	assert(not accel or not (cmd.extra or cmd.config or cmd.scenes or cmd.ailments),
+		"eval: extra, config, scenes and ailments need a calculation without accel")
 	if cmd.reset then
 		-- A new calculator: forgets the environment that accelerated calls reuse
 		calcFunc = build.calcsTab.calcs.getMiscCalculator(build)
@@ -332,11 +423,13 @@ local function evaluate(cmd)
 		addNodes[node] = true
 	end
 	local groups = cmd.groups or { build.mainSocketGroup }
-	local accel = cmd.accel ~= json.null and cmd.accel or nil
 	local res = { groups = { } }
 	local gemUndo = { }
+	local level = cmd.calc ~= json.null and cmd.calc or nil
+	local seen = { }    -- socket group -> its output under cmd.config
 	local ok, err = pcall(function()
 		applyGems(cmd.gems ~= json.null and cmd.gems or nil, gemUndo)
+		withConfig(cmd.config, function()
 		for i, g in ipairs(groups) do
 			local override = { addNodes = addNodes, removeNodes = removeNodes, mainSocketGroup = g }
 			local skipEHP = not (i == 1 and cmd.ehp)
@@ -349,11 +442,39 @@ local function evaluate(cmd)
 			if opts then
 				res.groups[i] = pick(calcFunc(override, false, opts, skipEHP))
 			else
-				local out, env = calcEnv(override, skipEHP, cmd.calc ~= json.null and cmd.calc or nil)
+				local out, env = calcEnv(override, skipEHP, level)
 				res.groups[i] = pick(out)
 				skillInfo(env, res.groups[i])
+				if cmd.ailments then seen[g] = ailmentInfo(out) end
+				if i == 1 and cmd.extra then
+					res.extra = { }
+					for _, k in ipairs(cmd.extra) do res.extra[k] = limited(out[k]) end
+				end
 			end
 		end
+		for i, g in ipairs(cmd.ailments or { }) do
+			res.ailments = res.ailments or { }
+			if not seen[g] then
+				seen[g] = ailmentInfo((calcEnv({ addNodes = addNodes, removeNodes = removeNodes, mainSocketGroup = g },
+					true, level)))
+			end
+			res.ailments[i] = seen[g]
+		end
+		end)
+		for k, scene in ipairs(cmd.scenes or { }) do
+			withConfig(merged(cmd.config, scene), function()
+				local gs = { }
+				for i, g in ipairs(groups) do
+					local out, env = calcEnv({ addNodes = addNodes, removeNodes = removeNodes, mainSocketGroup = g },
+						true, level)
+					gs[i] = pick(out)
+					skillInfo(env, gs[i])
+				end
+				res.scenes = res.scenes or { }
+				res.scenes[k] = { groups = gs }
+			end)
+		end
+		res.model = cmd.model
 	end)
 	undoGems(gemUndo)
 	for i = #restore, 1, -1 do

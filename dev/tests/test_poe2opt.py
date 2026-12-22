@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, 'poe2opt'))
 import alternate  # noqa: E402
 import buildxml  # noqa: E402
 import compare  # noqa: E402
+import coverage  # noqa: E402
 import deliver  # noqa: E402
 import gems  # noqa: E402
 import identical  # noqa: E402
@@ -30,6 +31,7 @@ import search2  # noqa: E402
 import suite  # noqa: E402
 import topdown  # noqa: E402
 import tree as T  # noqa: E402
+import uptime  # noqa: E402
 
 
 def node(i, typ='Normal', linked=(), **kw):
@@ -371,6 +373,148 @@ class LimitsFile(unittest.TestCase):
         with self.assertRaises(ValueError):
             O.Limits.from_dict(d, 'orb')                           # written for 'sum'
         O.Limits.from_dict(dict(d, _note='notes are kept out'), 'sum')
+
+
+class LimitFloors(unittest.TestCase):
+    FIELD = 'ChaosMaximumHitTaken'
+
+    def res(self, chaos):
+        return dict(LIMITS_BASE, extra={self.FIELD: chaos})
+
+    def limits(self, least=1000):
+        return O.Limits.from_dict(dict(O.Limits(LIMITS_BASE).as_dict(), floors={self.FIELD: least}))
+
+    def test_every_view_of_a_floor_agrees(self):
+        lim = self.limits()
+        low, high = self.res(900), self.res(1000)
+        self.assertEqual((lim.broken(low), lim.broken(high)), ([self.FIELD], []))
+        self.assertEqual([n for n, _, _, ok in lim.report(low) if not ok], [self.FIELD])
+        a, b = O.con_vector(low), O.con_vector(high)
+        self.assertEqual((lim.missed(a), lim.missed(b)), ([self.FIELD], []))
+        self.assertAlmostEqual(lim.violation(a) - lim.violation(b), 0.1)
+        self.assertEqual(lim.violation_sum(b, {self.FIELD: -100}), lim.violation(a))
+
+    def test_the_file_keeps_floors_and_leaves_them_out_when_there_are_none(self):
+        lim = self.limits()
+        self.assertEqual(O.Limits.from_dict(json.loads(json.dumps(lim.as_dict()))).floors, {self.FIELD: 1000})
+        self.assertNotIn('floors', O.Limits(LIMITS_BASE).as_dict())
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict(dict(lim.as_dict(), floors={'ChaosHit': 1}))
+
+    def test_only_limits_with_floors_ask_for_more(self):
+        self.assertEqual(O.request(O.Limits(LIMITS_BASE)), {})
+        self.assertEqual(O.request(self.limits()), {'extra': [self.FIELD]})
+        with self.assertRaises(ValueError):
+            self.limits().broken(LIMITS_BASE)                       # not asked for: not a zero
+
+    def test_chaos_floor(self):
+        hits = {'PhysicalMaximumHitTaken': 2500, 'FireMaximumHitTaken': 5000, 'ColdMaximumHitTaken': 5000,
+                'LightningMaximumHitTaken': 5000}
+        self.assertEqual(LF.chaos_floor(dict(hits, ChaosMaximumHitTaken=1e6)), 1000)    # immune
+        self.assertEqual(LF.chaos_floor(dict(hits, ChaosMaximumHitTaken=700)), 700)     # the build still passes
+
+    def test_the_default_command_takes_a_chaos_floor(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, 'limits.json')
+            self.assertEqual(LF.main(['default', '--ehp', '2500', '--chaos-hit', '900', '--out', out]), 0)
+            self.assertEqual(O.Limits.load(out).floors, {self.FIELD: 900})
+
+
+def uptime_answer(shock=5.0, freeze=0.0, values=(100, 80, 50, 130), rate=2.0, **more):
+    """An evaluation asked with an uptime model: one DPS skill; values: fresh, shocked, not shocked, frozen."""
+    g = [{'groups': [{'CombinedDPS': v}]} for v in values]
+    return dict(g[0], scenes=g[1:], model={'share': [1.0], 'dps': 1, 'config': uptime.CONFIG},
+                ailments=[dict({'HitRate': rate, 'HitChance': 100, 'ShockChance': shock, 'ShockDuration': 8,
+                                'FreezeBuildupAvg': freeze, 'FreezeDurationMod': 1}, **more)])
+
+
+class Uptime(unittest.TestCase):
+    def test_the_freeze_share_follows_pobs_model(self):
+        # numbers from running PoB's calcFreezeRate (hit by hit) at 1000 hits per second, times 4 seconds
+        for per_second, frozen in ((0.5, 1.8838), (2, 6.4171), (10, 17.9107), (60, 28.5735)):
+            self.assertAlmostEqual(100 * uptime.frozen_share(per_second), frozen, delta=0.003)
+        got = [uptime.frozen_share(b / 10) for b in range(1, 3000)]
+        self.assertTrue(all(0 < x < 1 for x in got))
+        self.assertEqual((uptime.frozen_share(0), uptime.frozen_share(5, 0)), (0, 0))
+        self.assertGreater(uptime.frozen_share(5, 6), uptime.frozen_share(5, 4))        # longer freezes
+
+    def test_shares_add_up_and_follow_the_chance(self):
+        s = uptime.shares(uptime_answer(shock=5), None)
+        self.assertAlmostEqual(s['fresh'], 1 - 0.95 ** 8)
+        self.assertAlmostEqual(s['fresh'] + s['shocked'], 1 - 0.95 ** 16)
+        self.assertAlmostEqual(s['fresh'] + s['shocked'] + s['none'], 1)
+        never, always = uptime.shares(uptime_answer(shock=0), None), uptime.shares(uptime_answer(shock=100), None)
+        self.assertEqual((never['none'], always['fresh']), (1, 1))
+
+    def test_the_objective_is_the_average_over_the_states(self):
+        self.assertEqual(O.value(uptime_answer(shock=0)), 50)       # cannot shock: no bonus for a shocked enemy
+        self.assertEqual(O.value(uptime_answer(shock=100)), 100)
+        r = uptime_answer(shock=5)
+        s = uptime.shares(r, None)
+        self.assertAlmostEqual(O.value(r), 100 * s['fresh'] + 80 * s['shocked'] + 50 * s['none'])
+        # frozen part of the time: that share of what frozen adds
+        f = uptime.frozen_share(2.0 * 3)
+        self.assertAlmostEqual(O.value(uptime_answer(shock=100, freeze=3)), 100 * (1 + 0.3 * f))
+
+    def test_faster_freezing_is_worth_something(self):
+        # what the build's config cannot see: a node that only adds buildup (Inescapable Cold)
+        self.assertGreater(O.value(uptime_answer(freeze=1.4)), O.value(uptime_answer(freeze=1.0)))
+        self.assertFalse(O.same(uptime_answer(freeze=1.4), uptime_answer(freeze=1.0)))
+        self.assertTrue(O.same(uptime_answer(), uptime_answer()))
+
+    def test_hits_of_the_orb_cycle(self):
+        r = uptime_answer()
+        r['ailments'] = [{'HitRate': 4, 'HitChance': 100}, {'HitRate': 1, 'HitChance': 50},
+                         {'HitRate': 5, 'HitChance': 100}]
+        r['model'] = {'share': [1, 1, 0.25], 'dps': 2}
+        # 3 orbs, 1 s casting orbs, 3 s of the main skill, 6 bolts per orb
+        self.assertEqual(uptime.hit_rates(r, (3, 1, 3, 6)), [3, 18 / 4 * 0.5, 1.25])
+
+    def test_a_model_names_every_dps_skill(self):
+        names = {1: 'Spark', 2: 'Orb of Storms', 5: 'Firestorm'}
+        m = uptime.Model({'skills': {'Spark': 1, 'Orb of Storms': 1, 'Firestorm': 0.25}}, [2, 1], names)
+        self.assertEqual((m.groups, m.share, m.dps), ([2, 1, 5], [1, 1, 0.25], 2))
+        ask = m.request()
+        self.assertEqual(len(ask['scenes']), 3)
+        self.assertTrue(ask['config'][uptime.SHOCKED] and not ask['config'][uptime.FROZEN])
+        for bad in ({'skills': {'Spark': 1}}, {'skills': {'Spark': 1, 'Orb of Storms': 1, 'Comet': 1}},
+                    {'skills': {'Spark': 1, 'Orb of Storms': 1}, 'config': {uptime.SHOCKED: True}},
+                    {'skills': {'Spark': 1, 'Orb of Storms': 1}, 'skill': 1}, {}):
+            with self.assertRaises(ValueError):
+                uptime.Model(bad, [1, 2], names)
+
+    def test_check_names_what_the_tree_does_not_do(self):
+        both = uptime_answer(ChillChanceOnHit=100, IgniteChancePerHit=100)
+        self.assertEqual(uptime.check(both, None), [])
+        self.assertEqual(uptime.check(uptime_answer(ChillChanceOnHit=100), None),
+                         ['ignited recently 0% of the time, taken as always'])
+        both['model']['config'] = dict(uptime.CONFIG, conditionEnemyChilled=False)
+        self.assertEqual(uptime.check(both, None), ['chilled 100% of the time, taken as never'])
+
+    def test_a_skill_that_hits_less_often_than_that(self):
+        # one hit every 6 s that always chills: within the last 4 s two times in three, within 8 s always
+        self.assertAlmostEqual(uptime.seen_within([1 / 6], [100], [4]), 2 / 3)
+        self.assertEqual(uptime.seen_within([1 / 6], [100], [8]), 1)
+        self.assertAlmostEqual(uptime.seen_within([1 / 6, 2], [100, 5], [4, 4]), 1 - 1 / 3 * 0.95 ** 8)
+        self.assertEqual(uptime.seen_within([0, 3], [100, 0], [4, 4]), 0)
+
+
+class Coverage(unittest.TestCase):
+    def verdict(self, dps=0, **fields):
+        base = dict(LIMITS_BASE['groups'][0], CombinedDPS=1000, StunThreshold=500)
+        w = dict(base, CombinedDPS=1000 - dps)
+        for k, v in fields.items():
+            w[k] = w.get(k, 0) - v
+        return coverage.verdict({'groups': [base]}, {'groups': [w]}, 'sum')[0]
+
+    def test_verdicts(self):
+        self.assertEqual(self.verdict(dps=5), 'scored')
+        self.assertEqual(self.verdict(FireResist=10), 'scored')
+        self.assertEqual(self.verdict(ReqInt=-5), 'scored')         # having it lowers a requirement
+        self.assertEqual(self.verdict(dps=-5), 'worse')
+        self.assertEqual(self.verdict(dps=-5, FireResist=10), 'scored')     # a cost and a benefit: seen
+        self.assertEqual(self.verdict(ChaosResist=10), 'read')
+        self.assertEqual(self.verdict(), 'blind')
 
 
 class FakePool:

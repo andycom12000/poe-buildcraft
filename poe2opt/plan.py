@@ -204,6 +204,8 @@ def plan_model(tr, alloc, attrs, cur_value, cvec, limits, pool_limits, modes, pi
         rows.append(([(r, 1)], limits.res[r], 10))
     for r in O.RESOURCES:
         rows.append(([('net' + r, 1)], limits.sustain[r], limits.sustain_scale[r]))
+    for f, least in limits.floors.items():
+        rows.append(([(f, 1)], least, max(least, 1)))
     soft = bool(limits.missed(cvec))
     con_rows = []                                       # (row index, fields, at least, constant, slack variable)
     for fields, least, scale in rows:
@@ -313,6 +315,7 @@ def change_effect(model, meta, i, x):
 
 HELPS = {'TotalEHP': 1, 'Str': 1, 'Dex': 1, 'Int': 1, 'ReqStr': -1, 'ReqDex': -1, 'ReqInt': -1, 'SpiritUnreserved': 1,
          'FireResist': 1, 'ColdResist': 1, 'LightningResist': 1, 'netMana': 1, 'netLife': 1}
+HELPS.update({f: 1 for f in O.FLOOR_FIELDS})
 
 
 def useless(states, cur_value):
