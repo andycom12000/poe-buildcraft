@@ -1,6 +1,7 @@
 """Tree search, first version (v1), and what the searches share: evaluation through a worker pool, the constraints,
 pinned nodes, the edit budget. optimize.py runs a search from the command line; search2.py is the second version.
 """
+import threading
 import time
 
 import lint as L
@@ -66,17 +67,52 @@ class Search:
             keys.append(k)
             if k not in self.cache and k not in queued:
                 queued.add(k)
-                add, remove = T.diff(self.base_alloc, self.base_attrs, alloc, attrs)
-                cmd = {'add': add, 'remove': remove, 'groups': self.groups, 'ehp': True}
-                if self.gems:
-                    cmd['gems'] = self.gems
-                todo.append((k, ('eval', cmd)))
+                todo.append((k, self.command(alloc, attrs)))
         if todo:
             t = time.time()
             for (k, _), r in zip(todo, self.pool.map([t[1] for t in todo])):
                 self.cache[k] = r
             self.evals += len(todo)
             self.clock('pob', t)
+        return [self.cache[k] for k in keys]
+
+    def command(self, alloc, attrs):
+        """The worker's eval command for a tree."""
+        add, remove = T.diff(self.base_alloc, self.base_attrs, alloc, attrs)
+        cmd = {'add': add, 'remove': remove, 'groups': self.groups, 'ehp': True}
+        if self.gems:
+            cmd['gems'] = self.gems
+        return 'eval', cmd
+
+    def evaluate_shared(self, states, shared):
+        """evaluate() for copies of one search running in threads on its cache (search2's kick_threads); shared:
+        (lock, {key: event} of the states being evaluated). A state another copy is evaluating is waited for, not
+        evaluated again: each state is evaluated and counted once, by the copy that asked first."""
+        lock, busy = shared
+        keys = [self.key(alloc, attrs) for alloc, attrs in states]
+        todo, wait = [], []
+        with lock:
+            for (alloc, attrs), k in zip(states, keys):
+                if k in busy:
+                    wait.append(busy[k])
+                elif k not in self.cache:
+                    busy[k] = threading.Event()
+                    todo.append((k, self.command(alloc, attrs)))
+        if todo:
+            t = time.time()
+            try:
+                answers = self.pool.map([c for _, c in todo])
+                with lock:
+                    for (k, _), r in zip(todo, answers):
+                        self.cache[k] = r
+            finally:
+                with lock:
+                    for k, _ in todo:
+                        busy.pop(k).set()
+            self.evals += len(todo)
+            self.clock('pob', t)
+        for ev in wait:
+            ev.wait()
         return [self.cache[k] for k in keys]
 
     def clock(self, phase, since):

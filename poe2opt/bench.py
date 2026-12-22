@@ -10,6 +10,8 @@ Tasks (each start is the same for every algorithm; constraints and pins always c
   recoverK    start K random one-for-one swaps away from the build (no pinned node moved, every constraint still
               met); budget K + --edits, so the build itself is in reach.
   regrowN     start with N removable nodes taken out, their points spare; budget --edits.
+Algorithms: v1 (search.py), v2 (search2.py with its own defaults), v2vns (v2 with vns), v2sz (v2 with skip_zero, as
+optimize.py runs it: it should reach the same values as v2).
 Each search gets its own cache, so evaluations and seconds are what that search alone would spend (the worker pool is
 started once and not counted). Writes <work>/<out>.json: every run with its trajectory [seconds, evaluations, value],
 and a summary per task and algorithm: gain over the build (median, mean, worst), how many runs reached the best
@@ -33,7 +35,8 @@ import tree as T  # noqa: E402
 from fidelity import dps_groups  # noqa: E402
 from search import Search  # noqa: E402
 
-ALGOS = {'v1': Search, 'v2': search2.Search2, 'v2vns': functools.partial(search2.Search2, vns=True)}
+ALGOS = {'v1': Search, 'v2': search2.Search2, 'v2vns': functools.partial(search2.Search2, vns=True),
+         'v2sz': functools.partial(search2.Search2, skip_zero=True)}
 POOLS = {0: 'shared', 1: 'ws1', 2: 'ws2', 3: 'ws3'}
 
 
