@@ -815,7 +815,7 @@ class Search2(Search):
         for b in branches:
             self.merge_branch(b)
         n = max(range(len(outs)), key=lambda i: (self.rank(outs[i][0]), -i))
-        if self.rank(outs[n][0]) > self.rank(best):
+        if self.beats(outs[n][0], best):
             b = branches[n]
             self.addv, self.remv, self.node_eff, self.repv, self._near = b.addv, b.remv, b.node_eff, b.repv, b._near
         return outs[n]
@@ -823,6 +823,11 @@ class Search2(Search):
     def rank(self, res):
         """How good a result (alloc, attrs, PoB's answer) is: allowed first, then its value."""
         return not self.limits.broken(res[2]), self.value(res[2])
+
+    def beats(self, got, best):
+        """An allowed tree beats one that misses a constraint, whatever their values; else the value decides."""
+        ok, v = self.rank(best)
+        return self.rank(got) > (ok, v * (1 + 1e-6))
 
     def branch(self, shared):
         """A copy of the search for one thread of kick_branches: its own node values, skip_zero keys (a copy of
@@ -852,7 +857,6 @@ class Search2(Search):
         if self.edits(a, at) > self.max_edits:
             return None
         self.rounds['strip'] = self.rounds.get('strip', 0) + 1
-        key = self.rank
         bridge, self.bridge_on = self.bridge_on, False
         try:
             c = self.evaluate([(a, at)])[0]
@@ -875,7 +879,7 @@ class Search2(Search):
                     self.refresh(shaken[0], shaken[1], c0, full=False)
                     more = []
                     res = self.local(shaken[0], shaken[1], c0, more, r)
-                if key(res) > (key(got)[0], key(got)[1] * (1 + 1e-6)):
+                if self.beats(res, got):
                     got = res
                     trail += more
                     self.log('restart %d strip, shaken: %.0f (%+.2f%%)  [%d evals]' % (
@@ -1016,7 +1020,7 @@ class Search2(Search):
                 got = self.local(a0, at0, c0, trail, r)
             self.phase_log[-1].update(how=did(how, kicked, stripped), seconds=round(time.time() - t_r, 2),
                                       evals=self.evals - e_r)
-            if self.value(got[2]) > self.value(best[2]) * (1 + 1e-6):
+            if self.beats(got, best):
                 best = got
                 info = {'move': 'restart', 'start': r, 'shake': k, 'value': self.value(got[2]),
                         'edits': self.edits(got[0], got[1]), 'steps': trail}

@@ -713,6 +713,32 @@ class Strip(unittest.TestCase):
         self.assertEqual(len(trail), 2)
 
 
+class RestartFromABrokenTree(unittest.TestCase):
+    """The first tree misses the EHP floor (value 10); the strip line gives an allowed tree of a lower value."""
+    def search(self, got):
+        s = KickSearch().make(strip=True, restarts=1)
+        s.limits.broken = lambda res: res['ok'] is False
+        s.value = lambda res: res['v']
+        s.strip_line = lambda alloc, attrs, r: (({1: 0}, {}, got), [])
+        return s
+
+    def test_an_allowed_tree_takes_over(self):
+        broken, allowed = {'ok': False, 'v': 10.0}, {'ok': True, 'v': 8.0}
+        best, steps = self.search(allowed).restarts_from(({2: 0}, {}, broken), [], search2.NOT_RUN)
+        self.assertIs(best[2], allowed)
+        self.assertEqual(len(steps), 1)
+
+    def test_a_broken_one_never_replaces_an_allowed_one(self):
+        broken, allowed = {'ok': False, 'v': 10.0}, {'ok': True, 'v': 8.0}
+        best, _ = self.search(broken).restarts_from(({2: 0}, {}, allowed), [], search2.NOT_RUN)
+        self.assertIs(best[2], allowed)
+
+    def test_of_two_allowed_the_value_decides(self):
+        low, high = {'ok': True, 'v': 8.0}, {'ok': True, 'v': 9.0}
+        self.assertIs(self.search(high).restarts_from(({2: 0}, {}, low), [], search2.NOT_RUN)[0][2], high)
+        self.assertIs(self.search(low).restarts_from(({2: 0}, {}, high), [], search2.NOT_RUN)[0][2], high)
+
+
 class Forks(unittest.TestCase):
     """forks: the first local search and restart 1's kicks run once, the rest once per seed, the best is kept."""
     def search(self, **kw):
