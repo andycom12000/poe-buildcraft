@@ -17,6 +17,8 @@ States
   chill, ignite, crit  taken as the model file says (`config`); check() says when a tree's own numbers do not bear that
           out. A critical hit Recently is among them because PoB's default is none: a search then takes the nodes for
           "if you haven't dealt a Critical Hit Recently", which a build that hits several times a second never has.
+What a second gives and costs (mana, life: objective.net) is averaged over the same states, so a node that regenerates
+mana "if you have Shocked an Enemy Recently" counts for the time that holds. The other limits read the first state.
 The objective: the shock states' values (each a full PoB calculation) averaged by time, times 1 + frozen share x what
 frozen adds in the freshly shocked state. So one approximation is made: that being frozen multiplies the damage
 equally in the three shock states.
@@ -148,6 +150,15 @@ def shares(res, cycle):
     mod = sum(b * (a.get('FreezeDurationMod') or 1) for b, a in zip(build, ail)) / total if total > 0 else 1.0
     return {'fresh': recently, 'shocked': shocked - recently, 'none': 1 - shocked,
             'frozen': frozen_share(total, FREEZE_SECONDS * mod)}
+
+
+def average(res, value, cycle):
+    """A number averaged over the states by time, for one that adds up (mana regenerated per second); the damage
+    multiplies instead (expected). value(evaluation) -> the number under that evaluation's config."""
+    s = shares(res, cycle)
+    fresh = value(res)
+    shocked, none, frozen = (value(x) for x in res['scenes'])
+    return s['fresh'] * fresh + s['shocked'] * shocked + s['none'] * none + s['frozen'] * (frozen - fresh)
 
 
 def expected(res, value, cycle):

@@ -6,7 +6,7 @@ there is no build to be relative to; a limits file says the numbers outright, an
 
 usage:
   python poe2opt/limits.py write BUILD.xml --dps "Spark,Orb of Storms" [--objective orb] [--ehp-factor 1.0]
-      [--chaos-hit auto|N] --out FILE
+      [--chaos-hit auto|N] [--model FILE] --out FILE
       the build's relative limits as a file, rounded so that the build still passes (floors down, the allowed
       attribute shortfall up), with a note of what each field means; edit it by hand from there
       --chaos-hit puts a floor under the largest chaos hit survived (auto: chaos_floor's rule)
@@ -15,8 +15,11 @@ usage:
       spirit overspent, mana and life paying for themselves (net per second >= 0); the EHP floor is the user's.
       --net-scale only steers the search (how much shortfall counts as one unit), not what passes
   python poe2opt/limits.py check FILE BUILD.xml [BUILD.xml ...] --dps "Spark,Orb of Storms" [--objective orb]
+      [--model FILE]
       every constraint of each build against the file: value, limit, pass; exit 1 when a build fails one
-The searches take a file with --limits FILE (alternate.py, budget.py, gems.py, plan.py).
+The searches take a file with --limits FILE (alternate.py, budget.py, gems.py, plan.py). For a search with an uptime
+model (uptime.py), write and check with the same --model: net mana is then averaged over the enemy's conditions, and a
+floor read under the build's own config is another number (looser or tighter by what the tree regenerates "Recently").
 """
 import argparse
 import json
@@ -27,6 +30,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import objective as O  # noqa: E402
+import uptime  # noqa: E402
 
 NOTE = {
     '_說明': 'poe2opt 的限制條件。數字是絕對值，可以手動改。',
@@ -78,14 +82,16 @@ def text(d):
     return json.dumps(out, ensure_ascii=False, indent=2) + '\n'
 
 
-def evaluate(path, dps, objective, workers=1, ask=None):
-    """The build file's evaluation; ask: more fields for the command (objective.request)."""
+def evaluate(path, dps, objective, workers=1, ask=None, model=None):
+    """The build file's evaluation; ask: more fields for the command (objective.request); model: an uptime model file,
+    for limits read under the conditions a search with that model reads them under."""
     import engine as E
     from fidelity import dps_groups
     cfg = E.load_config()
     with E.Pool(os.path.abspath(path), workers, cfg) as pool:
         groups = dps_groups(pool.summary, [x.strip() for x in dps.split(',')])
-        res = pool.map([('eval', {'add': [], 'remove': [], 'groups': groups, 'ehp': True, **(ask or {})})])[0]
+        ask = dict(ask or {}, **(uptime.Model.load(model, groups, pool.summary).request() if model else {}))
+        res = pool.map([('eval', {'add': [], 'remove': [], 'groups': groups, 'ehp': True, **ask})])[0]
     return res
 
 
@@ -98,6 +104,7 @@ def main(argv=None):
     w.add_argument('--objective', default='orb')
     w.add_argument('--ehp-factor', type=float, default=1.0)
     w.add_argument('--chaos-hit', default=None)
+    w.add_argument('--model', default=None, help='the uptime model the search will use (uptime.py)')
     w.add_argument('--out', required=True)
     df = sub.add_parser('default')
     df.add_argument('--ehp', type=float, required=True)
@@ -108,12 +115,14 @@ def main(argv=None):
     c = sub.add_parser('check')
     c.add_argument('file')
     c.add_argument('builds', nargs='+')
+    c.add_argument('--model', default=None)
     c.add_argument('--dps', required=True)
     c.add_argument('--objective', default='orb')
     a = ap.parse_args(argv)
     if a.cmd == 'write':
         chaos = 'ChaosMaximumHitTaken'
-        res = evaluate(a.build, a.dps, a.objective, ask={'extra': [chaos] + list(HITS)} if a.chaos_hit else None)
+        res = evaluate(a.build, a.dps, a.objective, ask={'extra': [chaos] + list(HITS)} if a.chaos_hit else None,
+                       model=a.model)
         d = O.Limits(res, a.ehp_factor, kind=a.objective).as_dict()
         if a.chaos_hit:
             d['floors'] = {chaos: chaos_floor(res['extra']) if a.chaos_hit == 'auto' else float(a.chaos_hit)}
@@ -137,7 +146,7 @@ def main(argv=None):
     lim = O.Limits.load(a.file, a.objective)
     bad = 0
     for b in a.builds:
-        rows = lim.report(evaluate(b, a.dps, a.objective, ask=O.request(lim)))
+        rows = lim.report(evaluate(b, a.dps, a.objective, ask=O.request(lim), model=a.model))
         fails = [r for r in rows if not r[3]]
         bad += bool(fails)
         print('%s: %s' % (os.path.basename(b), 'passes' if not fails else 'FAILS ' + ', '.join(r[0] for r in fails)))

@@ -456,6 +456,21 @@ class Uptime(unittest.TestCase):
         f = uptime.frozen_share(2.0 * 3)
         self.assertAlmostEqual(O.value(uptime_answer(shock=100, freeze=3)), 100 * (1 + 0.3 * f))
 
+    def test_net_mana_is_averaged_over_the_states(self):
+        # 20 mana a second only while an enemy was shocked recently (the scenes' first two entries lack it)
+        def res(shock):
+            r = uptime_answer(shock=shock)
+            for x, regen in zip([r] + r['scenes'], (120, 100, 100, 120)):
+                x['groups'][0].update(ManaRegenRecovery=regen, ManaPerSecondCost=110)
+            return r
+        self.assertAlmostEqual(O.net(res(0)), -10)
+        self.assertAlmostEqual(O.net(res(100)), 10)
+        self.assertAlmostEqual(O.net(res(5)), -10 + 20 * (1 - 0.95 ** 8))
+        self.assertAlmostEqual(O.con_vector(res(5))['netMana'], O.net(res(5)))
+        plain = res(0)
+        del plain['model']
+        self.assertEqual(O.net(plain), 10)          # no model: the config as the build has it
+
     def test_faster_freezing_is_worth_something(self):
         # what the build's config cannot see: a node that only adds buildup (Inescapable Cold)
         self.assertGreater(O.value(uptime_answer(freeze=1.4)), O.value(uptime_answer(freeze=1.0)))

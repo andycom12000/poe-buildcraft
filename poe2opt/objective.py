@@ -86,7 +86,15 @@ RESOURCES = ('Mana', 'Life')
 
 def net(res, kind='sum', resource='Mana'):
     """(regeneration - cost) per second of a resource. For the orb cycle the cost is the cycle's: the main skill's
-    while it is cast, Orb of Storms' while the orbs are cast."""
+    while it is cast, Orb of Storms' while the orbs are cast. Asked with an uptime model: averaged over the enemy's
+    conditions, as the objective is."""
+    if res.get('model'):
+        return uptime.average(res, lambda r: plain_net(r, kind, resource), cycle(res) if kind == 'orb' else None)
+    return plain_net(res, kind, resource)
+
+
+def plain_net(res, kind, resource):
+    """net under one config: the evaluation's own groups."""
     g = res['groups']
     regen = g[0].get(resource + 'RegenRecovery', 0) or 0
     cost = g[0].get(resource + 'PerSecondCost', 0) or 0
