@@ -638,6 +638,38 @@ class Kicks(unittest.TestCase):
                 self.assertEqual(got[0], got[1])
 
 
+class Shakes(unittest.TestCase):
+    def run_search(self, **kw):
+        s = KickSearch().make(restarts=3, **kw)
+        alloc, attrs, steps = s.run()
+        return s, (sorted(alloc.items()), attrs, steps, s.evals)
+
+    def test_one_shake_is_the_search_as_it_was(self):
+        self.assertEqual(self.run_search()[1], self.run_search(shakes=1, kick_threads=4)[1])
+
+    def test_threads_give_the_same_trees(self):
+        for kw in ({}, {'bridge': True, 'strip': True}):
+            with self.subTest(**kw):
+                self.assertEqual(self.run_search(shakes=4, kick_threads=1, **kw)[1],
+                                 self.run_search(shakes=4, kick_threads=4, **kw)[1])
+
+    def test_the_best_one_counts_and_an_allowed_one_first(self):
+        s = KickSearch().make(shakes=3)
+        start = (dict(s.base_alloc), {}, s.base)
+        trees = iter([{1: 0, 2: 0}, dict(s.base_alloc), {1: 0, 2: 0, 3: 0}])
+        s.shake = lambda alloc, attrs, k, rng: (next(trees), {})
+        s.branch = lambda shared, make=s.branch: self.still(make(shared))
+        (alloc, _, _), _ = s.shake_branches(start, [1, 1, 1], 1)
+        self.assertEqual(alloc, dict(s.base_alloc))
+        s.shake = lambda alloc, attrs, k, rng: None
+        self.assertIsNone(s.shake_branches(start, [1, 1, 1], 1))
+
+    @staticmethod
+    def still(b):
+        b.local = lambda alloc, attrs, cur, steps, tag: (alloc, attrs, cur)
+        return b
+
+
 class Strip(unittest.TestCase):
     def search(self, nodes=SEARCH_NODES, base=None, budget=10, **kw):
         base = base or {i: 0 for i in range(1, 8)}
@@ -1327,6 +1359,27 @@ class PlanSolve(unittest.TestCase):
         taken = [p for p in s.plan_log if p['best']]
         self.assertTrue(taken)
         self.assertEqual([r['plans'] for r in taken[0]['rounds']], [1])
+
+    def test_at_once_mends_the_plan_that_missed(self):
+        # b2 and b3 together cost 10 EHP that neither costs alone: PoB refuses the best plan. h4 gives 20 EHP, so b2
+        # with h4 is the plan to find; it keeps b2, which the cut between a round's plans does not allow
+        class Together(FakePool):
+            def map(self, items):
+                out = super().map(items)
+                for (_, q), r in zip(items, out):
+                    if {2, 3} <= {a[0] for a in q['add']}:
+                        r['groups'][0]['TotalEHP'] -= 10
+                return out
+        nodes = [node(1, 'ClassStart', [2, 3, 4, 5])] + [node(i, 'Notable', [1], mk='n%d' % i) for i in (2, 3, 4, 5)]
+        got = []
+        for kw in ({}, {'at_once': True}):
+            s = plan.Plan(Together({1: 0}, {1: 100, 2: 5, 3: 4, 5: 1}, {4: 20}), T.Tree(nodes, 1), {1: 0}, {}, [],
+                          'sum', 1.0, 10, 1, {'shared': 2}, log=lambda *_: None, restarts=0, radius=1, step=2,
+                          lazy=True, **kw)
+            mv = s.plan_step({1: 0}, {}, s.evaluate([({1: 0}, {})])[0])
+            got.append((sorted(mv[1]), [r['plans'] for r in s.plan_log[-1]['rounds']]))
+        self.assertNotEqual(got[0][0], [1, 2, 4])
+        self.assertEqual(got[1], ([1, 2, 4], [1, 1]))
 
     def test_memo_answers_a_tree_planned_at_before(self):
         t = T.Tree(SEARCH_NODES, 1)

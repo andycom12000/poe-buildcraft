@@ -48,6 +48,11 @@ with other nodes for the constraints. About a third of the plans of a round had 
 same verdict) through other nodes worth nothing to the objective: points for EHP, mana or attributes spent elsewhere,
 or another of several equal attribute nodes switched. Before a repair round (tighten) those cuts are lifted. Equal
 attribute switches are also made in one order (attr_order).
+With `at_once`, a round is one plan: when PoB finds it missing a constraint, the rows are corrected (tighten) before
+the next one is solved, up to plan_repairs times, and the cut that keeps the next plans away from it is lifted, since
+the corrected rows leave it out and what mends it may be one node. Without, a round first solves `solutions` plans
+that all share the model's error: with lazy and radius 4 on p6, p7 and p8, the first plan of 218 rounds missed a
+constraint and in 178 of them none of the round's other plans was any better.
 
 usage (stages 1 and 2 of the roadmap: how much the linear model thinks is left, what PoB says of its plans, and one
 planning step against search2's local search from the same tree):
@@ -672,7 +677,7 @@ def plans(tr, model, meta, k, seconds=30.0, solver='scipy', early=None):
         if not ch:
             break
         out.append((model.objective(x), x))
-        no_good(model, meta, x)
+        meta['cut'] = no_good(model, meta, x)       # its row, or None
     return out
 
 
@@ -727,13 +732,14 @@ def tighten(model, meta, results):
 class Plan(search2.Search2):
     """search2 with a planning step when the local search is stuck (module docstring)."""
     def __init__(self, *args, step=10, radius=10, solutions=4, solve_seconds=30.0, plan_penalty=2.0, plan_repairs=2,
-                 solver='scipy', reach=False, lazy=False, memo=False, early=False, dedupe=False, **kw):
+                 solver='scipy', reach=False, lazy=False, memo=False, early=False, dedupe=False, at_once=False, **kw):
         super().__init__(*args, **kw)
         self.step, self.radius, self.solutions = step, radius, solutions
         self.solve_seconds, self.plan_penalty, self.plan_repairs = solve_seconds, plan_penalty, plan_repairs
         self.solver, self.reach, self.lazy = solver, reach, lazy
         self.memo, self.memo_steps = memo, {}   # with memo: (tree key, step) -> (answer, node values, plan_log entry)
         self.early, self.dedupe = early, dedupe
+        self.at_once = at_once      # one plan a round: a missed constraint is corrected before the next plan
         self.plan_log = []          # per planning step: plans, PoB's verdicts, solver seconds, evaluations
         self.timing.setdefault('solver', 0.0)
 
@@ -865,7 +871,7 @@ class Plan(search2.Search2):
         best, closer, rounds = None, None, []
         for rnd in range(1 + self.plan_repairs):
             rec, missed, top_missed, n_plans, checked, bad, held = [], [], None, 0, 0, [], []
-            left = self.solutions
+            left = 1 if self.at_once else self.solutions
             while left > 0:
                 # lazy: one plan at a time, until PoB allows one (the next ones are predicted no better)
                 cands = self.solutions_of(model, meta, alloc, attrs, cv, k=1 if self.lazy else left,
@@ -909,6 +915,10 @@ class Plan(search2.Search2):
                     model.rows[k] = (model.rows[k][0], model.rows[k][1], INF)
             if not tighten(model, meta, missed):
                 break
+            if self.at_once and ok and meta['cut'] is not None:
+                # the raised rows leave the plan out already: the next one may be the same but for what mends them
+                k = meta['cut']
+                model.rows[k] = (model.rows[k][0], model.rows[k][1], INF)
         self.last_solves = meta['solves']
         if best is None and closer is not None:
             best = closer[1]

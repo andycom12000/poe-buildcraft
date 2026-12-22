@@ -57,6 +57,11 @@ value afresh at its own tree, so the trees are the same as one kick at a time. E
 keys known before the kicks (one at a time, a kick starts from those the kicks before it left), so with skip_zero
 the evaluations may differ a little; every state is still evaluated once. The solvers release the GIL, and PoB's
 workers are shared.
+With `shakes` > 1, wherever one tree is shaken (a shake restart, each of a strip's strip_shakes) that many are, drawn
+one after the other from the same tree, and the best local search of them counts (allowed first, then value; the first
+of equals). They run in kick_threads threads, each on a branch with a copy of the node values, so the trees do not
+depend on the timing; afterwards the search holds the node values of the one kept, or those from before when none is
+better. On p6, p7 and p8 the seeds differ only by their shakes, and most of what the restarts gained came from them.
 """
 import copy
 import random
@@ -91,7 +96,8 @@ class Search2(Search):
                  pool_limits, log=print, start=None, budget_from=None, verify=24, chunks=3, restarts=6,
                  shake=(3, 6), refresh_top=80, refund_top=60, repair_top=12, repairs=2, repair_len=4, penalty=2.0,
                  seed=1, keystones=False, vns=False, cache=None, gems=None, limits=None, pins=None, repool=False,
-                 bridge=False, strip=False, strip_shakes=3, forks=None, skip_zero=False, kick_threads=1):
+                 bridge=False, strip=False, strip_shakes=3, forks=None, skip_zero=False, kick_threads=1,
+                 shakes=1):
         super().__init__(pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                          pool_limits, log, start, budget_from, keystones, cache, gems, limits, pins)
         self.verify, self.chunks, self.restarts, self.shake_size = verify, chunks, restarts, shake
@@ -110,6 +116,7 @@ class Search2(Search):
         self.skip_zero = skip_zero
         self.zero_keys = set()              # with skip_zero: add keys once measured to change nothing at all
         self.kick_threads = kick_threads
+        self.shakes = shakes
         self.repv = {}                      # (removal key, weapon set) -> effect of moving the node into that set
         self.node_eff = {}                  # node -> removal effect estimate for nodes added since the last refresh
         self.zero_vec = {k: 0.0 for k in O.con_vector(self.base, kind)}
@@ -769,10 +776,10 @@ class Search2(Search):
         return got and got + (n,)
 
     @staticmethod
-    def kick_run(s, a0, at0, r):
-        """One kick's local search on the search s: (result, its steps)."""
+    def kick_run(s, a0, at0, r, full=True):
+        """One kick's (or, full False, one shake's) local search on the search s: (result, its steps)."""
         c0 = s.evaluate([(a0, at0)])[0]
-        s.refresh(a0, at0, c0, full=True)
+        s.refresh(a0, at0, c0, full=full)
         trail = []
         return s.local(a0, at0, c0, trail, r), trail
 
@@ -791,6 +798,31 @@ class Search2(Search):
         self.addv, self.remv, self.node_eff, self.repv, self._near = last.addv, last.remv, last.node_eff, last.repv, \
             last._near
         return outs
+
+    def shake_branches(self, best, sizes, r):
+        """With shakes: the best local search from this tree (alloc, attrs, result) shaken by each of sizes, and its
+        steps, or None when no shake was found (the module's note on shakes)."""
+        starts = [s for s in [self.shake(best[0], best[1], k, self.rng) for k in sizes] if s]
+        if not starts:
+            return None
+        shared = (threading.Lock(), {})
+        branches = [self.branch(shared) for _ in starts]
+        for b in branches:
+            b.addv, b.remv, b.node_eff, b.repv = dict(self.addv), dict(self.remv), dict(self.node_eff), dict(self.repv)
+        with ThreadPoolExecutor(min(self.kick_threads, len(starts))) as ex:
+            outs = list(ex.map(lambda bs: self.kick_run(bs[0], bs[1][0], bs[1][1], r, full=False),
+                               zip(branches, starts)))
+        for b in branches:
+            self.merge_branch(b)
+        n = max(range(len(outs)), key=lambda i: (self.rank(outs[i][0]), -i))
+        if self.rank(outs[n][0]) > self.rank(best):
+            b = branches[n]
+            self.addv, self.remv, self.node_eff, self.repv, self._near = b.addv, b.remv, b.node_eff, b.repv, b._near
+        return outs[n]
+
+    def rank(self, res):
+        """How good a result (alloc, attrs, PoB's answer) is: allowed first, then its value."""
+        return not self.limits.broken(res[2]), self.value(res[2])
 
     def branch(self, shared):
         """A copy of the search for one thread of kick_branches: its own node values, skip_zero keys (a copy of
@@ -820,7 +852,7 @@ class Search2(Search):
         if self.edits(a, at) > self.max_edits:
             return None
         self.rounds['strip'] = self.rounds.get('strip', 0) + 1
-        key = lambda res: (not self.limits.broken(res[2]), self.value(res[2]))  # noqa: E731
+        key = self.rank
         bridge, self.bridge_on = self.bridge_on, False
         try:
             c = self.evaluate([(a, at)])[0]
@@ -830,13 +862,19 @@ class Search2(Search):
             self.log('restart %d strip: %.0f (%+.2f%%)  [%d evals]' % (
                 r, self.value(got[2]), (self.value(got[2]) / self.base_value - 1) * 100, self.evals))
             for _ in range(self.strip_shakes):
-                shaken = self.shake(got[0], got[1], self.rng.randint(*self.shake_size), self.rng)
-                if not shaken:
-                    continue
-                c0 = self.evaluate([shaken])[0]
-                self.refresh(shaken[0], shaken[1], c0, full=False)
-                more = []
-                res = self.local(shaken[0], shaken[1], c0, more, r)
+                if self.shakes > 1:
+                    out = self.shake_branches(got, [self.rng.randint(*self.shake_size) for _ in range(self.shakes)], r)
+                    if not out:
+                        continue
+                    res, more = out
+                else:
+                    shaken = self.shake(got[0], got[1], self.rng.randint(*self.shake_size), self.rng)
+                    if not shaken:
+                        continue
+                    c0 = self.evaluate([shaken])[0]
+                    self.refresh(shaken[0], shaken[1], c0, full=False)
+                    more = []
+                    res = self.local(shaken[0], shaken[1], c0, more, r)
                 if key(res) > (key(got)[0], key(got)[1] * (1 + 1e-6)):
                     got = res
                     trail += more
@@ -962,6 +1000,9 @@ class Search2(Search):
                 got, trail, _ = kicked
             elif stripped:
                 got, trail = stripped
+            elif self.shakes > 1:
+                sizes = [k] + [k if self.vns else self.rng.randint(*self.shake_size) for _ in range(self.shakes - 1)]
+                got, trail = self.shake_branches(best, sizes, r) or (best, [])
             else:
                 shaken = self.shake(best[0], best[1], k, self.rng)
                 if not shaken:
