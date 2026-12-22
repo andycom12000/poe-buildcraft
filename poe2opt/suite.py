@@ -46,6 +46,13 @@ seeds; with two or more cells, compare.py's means over all of them too):
             and fewer node values to measure. Replaying the planning models of p6, p7 and p8 from zero, no best plan
             took a new node further out than 4 (one of p8's 5), and the models without those were solved about 3
             times as fast; ties may go another way, so a cell may end elsewhere: judge by the means
+  ilpnow    ilpfast4 that corrects a constraint PoB finds missed before it solves another plan (Plan at_once, up to 5
+            corrections a step): fewer solves
+  ilpwide   ilpnow that shakes --shakes trees wherever ilpnow shakes one, in --kick-threads threads, and keeps the
+            best (search2 shakes). Meant for --restarts 6: whole-set mean no worse than ilpst's with 3 restarts on p6,
+            p7 and p8 (seeds 1-3 and 4-6) and on p8b, in 0.3 to 0.4 of the seconds
+  ilpkw     ilpwide without the strip lines: restarts take turns, a change of route and a shake. A strip line took
+            four times as long as a shaken restart for the same gain (p6 and p8); meant for more --restarts
   ilpmax    ilpfast and every other speed-up: the newer HiGHS of highspy and the model without travel nodes
             nothing further out needs (plan.reach_prune), both the same best value but maybe another plan within
             the gap; the root node's plan when PoB takes it (Plan early); in a round, no plan that gains the same
@@ -164,6 +171,19 @@ def run_ilp_fast4(ctx, start, seed, a):
     return run_ilp_fast(ctx, start, seed, a, radius=4)
 
 
+def run_ilp_now(ctx, start, seed, a, **more):
+    return run_ilp_fast(ctx, start, seed, a, radius=4, at_once=True, plan_repairs=5, **more)
+
+
+def run_ilp_wide(ctx, start, seed, a):
+    return run_ilp_now(ctx, start, seed, a, shakes=a.shakes)
+
+
+def run_ilp_kw(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, lazy=True, skip_zero=True, memo=True, radius=4,
+                   at_once=True, plan_repairs=5, kick_threads=a.kick_threads, shakes=a.shakes)
+
+
 def run_ilp_max(ctx, start, seed, a):
     return run_ilp_fast(ctx, start, seed, a, solver='highs', reach=True, early=True, dedupe=True)
 
@@ -171,7 +191,8 @@ def run_ilp_max(ctx, start, seed, a):
 METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
            'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork, 'ilpsame': run_ilp_same,
            'ilpfast': run_ilp_fast,
-           'ilpmax': run_ilp_max, 'ilpfast4': run_ilp_fast4}
+           'ilpmax': run_ilp_max, 'ilpfast4': run_ilp_fast4, 'ilpnow': run_ilp_now, 'ilpwide': run_ilp_wide,
+           'ilpkw': run_ilp_kw}
 
 
 def gem_edits(info, changes):
@@ -271,6 +292,7 @@ def main():
     ap.add_argument('--plan-solutions', type=int, default=4)
     ap.add_argument('--forks', type=int, default=3, help="ilpsf's branches")
     ap.add_argument('--kick-threads', type=int, default=4, help="ilpsame's and ilpfast's threads for a restart's kicks")
+    ap.add_argument('--shakes', type=int, default=4, help='ilpwide: trees shaken at once, the best kept')
     ap.add_argument('--workers', type=int, default=8)
     ap.add_argument('--out', default='suite')
     ap.add_argument('--report', default=None, help='print the table of an earlier result')
