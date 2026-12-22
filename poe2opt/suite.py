@@ -50,6 +50,8 @@ seeds; with two or more cells, compare.py's means over all of them too):
             corrections a step): fewer solves
   ilpwide   ilpnow that shakes --shakes trees wherever ilpnow shakes one, in --kick-threads threads, and keeps the
             best (search2 shakes)
+  ilpkw     ilpwide without the strip lines: restarts take turns, a change of route and a shake. A strip line took
+            four times as long as a shaken restart for the same gain (p6 and p8); meant for more --restarts
   ilpmax    ilpfast and every other speed-up: the newer HiGHS of highspy and the model without travel nodes
             nothing further out needs (plan.reach_prune), both the same best value but maybe another plan within
             the gap; the root node's plan when PoB takes it (Plan early); in a round, no plan that gains the same
@@ -176,6 +178,11 @@ def run_ilp_wide(ctx, start, seed, a):
     return run_ilp_now(ctx, start, seed, a, shakes=a.shakes)
 
 
+def run_ilp_kw(ctx, start, seed, a):
+    return run_ilp(ctx, start, seed, a, repool=True, bridge=True, lazy=True, skip_zero=True, memo=True, radius=4,
+                   at_once=True, plan_repairs=5, kick_threads=a.kick_threads, shakes=a.shakes)
+
+
 def run_ilp_max(ctx, start, seed, a):
     return run_ilp_fast(ctx, start, seed, a, solver='highs', reach=True, early=True, dedupe=True)
 
@@ -183,7 +190,8 @@ def run_ilp_max(ctx, start, seed, a):
 METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp, 'ilprp': run_ilp_repool,
            'ilpbr': run_ilp_bridge, 'ilpst': run_ilp_strip, 'ilpsf': run_ilp_fork, 'ilpsame': run_ilp_same,
            'ilpfast': run_ilp_fast,
-           'ilpmax': run_ilp_max, 'ilpfast4': run_ilp_fast4, 'ilpnow': run_ilp_now, 'ilpwide': run_ilp_wide}
+           'ilpmax': run_ilp_max, 'ilpfast4': run_ilp_fast4, 'ilpnow': run_ilp_now, 'ilpwide': run_ilp_wide,
+           'ilpkw': run_ilp_kw}
 
 
 def gem_edits(info, changes):
