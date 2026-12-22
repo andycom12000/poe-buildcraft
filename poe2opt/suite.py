@@ -49,7 +49,8 @@ seeds; with two or more cells, compare.py's means over all of them too):
   ilpnow    ilpfast4 that corrects a constraint PoB finds missed before it solves another plan (Plan at_once, up to 5
             corrections a step): fewer solves
   ilpwide   ilpnow that shakes --shakes trees wherever ilpnow shakes one, in --kick-threads threads, and keeps the
-            best (search2 shakes)
+            best (search2 shakes). Meant for --restarts 6: whole-set mean no worse than ilpst's with 3 restarts on p6,
+            p7 and p8 (seeds 1-3 and 4-6) and on p8b, in 0.3 to 0.4 of the seconds
   ilpkw     ilpwide without the strip lines: restarts take turns, a change of route and a shake. A strip line took
             four times as long as a shaken restart for the same gain (p6 and p8); meant for more --restarts
   ilpmax    ilpfast and every other speed-up: the newer HiGHS of highspy and the model without travel nodes
