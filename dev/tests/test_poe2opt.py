@@ -1024,14 +1024,16 @@ class OptimizeSeeds(unittest.TestCase):
                 optimize.parse_seeds(bad)
 
     def test_one_seed_by_default_as_before(self):
-        # seed 1, the default, passes nothing: the search's own default, the search as it ran before --seeds
-        self.assertEqual(optimize.search_kw('v2', 6, False, [1]), {'restarts': 6, 'keystones': False})
-        self.assertEqual(optimize.search_kw('v1', 6, True, [1]), {'keystones': True})
-        self.assertEqual(optimize.search_kw('v2', 6, False, [2]), {'restarts': 6, 'keystones': False, 'seed': 2})
+        # seed 1, the default, passes no seed: the search's own default, the search as it ran before --seeds
+        self.assertEqual(optimize.search_kw('v2', 6, False, [1]),
+                         {'restarts': 6, 'keystones': False, 'skip_zero': True})
+        self.assertEqual(optimize.search_kw('v1', 6, True, [1]), {'keystones': True})     # v1 has no skip_zero
+        self.assertEqual(optimize.search_kw('v2', 6, False, [2]),
+                         {'restarts': 6, 'keystones': False, 'skip_zero': True, 'seed': 2})
 
     def test_several_seeds_fork(self):
         self.assertEqual(optimize.search_kw('v2', 6, False, [1, 2, 3]),
-                         {'restarts': 6, 'keystones': False, 'forks': [1, 2, 3]})
+                         {'restarts': 6, 'keystones': False, 'skip_zero': True, 'forks': [1, 2, 3]})
         with self.assertRaises(SystemExit):
             optimize.search_kw('v1', 6, False, [1, 2])          # v1 has no restarts to fork
 

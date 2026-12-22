@@ -16,6 +16,9 @@ take the best of their searches without running what no seed changes more than o
 local search runs once and the restarts once per seed, each seed's line the search that seed alone would give; the
 best tree that meets the constraints is kept (the first of equals). The report's `forks` has the shared part, every
 seed's branch (its value, evaluations, seconds) and the seed kept; the evaluations count them all.
+v2 runs with search2's skip_zero (add keys once measured to change nothing are measured together). On p6, p7 and p8 it
+gave the same trees as without it, for 0.4% fewer evaluations and no measurable time: this search measures every node
+once, at the start, and few of those keys again. bench.py --algos v2,v2sz compares the two.
 Every evaluation is PoB's plain fast calculation (the accelerate flags are not used); the result is then written to a
 build file, reloaded by PoB, recalculated and linted.
 """
@@ -108,8 +111,8 @@ def parse_seeds(text):
 
 def search_kw(algo, restarts, keystones, seeds):
     """The search's keyword arguments. Seed 1 alone passes none (the search's own default, as before --seeds); another
-    seed alone is that seed; several seeds are search2's forks (v2 only: v1 has no restarts)."""
-    kw = {'restarts': restarts} if algo == 'v2' else {}
+    seed alone is that seed; several seeds are search2's forks (v2 only: v1 has no restarts). skip_zero is v2's too."""
+    kw = {'restarts': restarts, 'skip_zero': True} if algo == 'v2' else {}
     kw['keystones'] = keystones
     if seeds != [1]:
         if algo != 'v2':
