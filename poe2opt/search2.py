@@ -865,6 +865,9 @@ class Search2(Search):
             got = self.local(a, at, c, trail, r)
             self.log('restart %d strip: %.0f (%+.2f%%)  [%d evals]' % (
                 r, self.value(got[2]), (self.value(got[2]) / self.base_value - 1) * 100, self.evals))
+            line = [round(self.value(got[2]), 1)]       # record only: the line's value after each search
+            if self.phase_log:
+                self.phase_log[-1]['line'] = line
             for _ in range(self.strip_shakes):
                 if self.shakes > 1:
                     out = self.shake_branches(got, [self.rng.randint(*self.shake_size) for _ in range(self.shakes)], r)
@@ -879,6 +882,7 @@ class Search2(Search):
                     self.refresh(shaken[0], shaken[1], c0, full=False)
                     more = []
                     res = self.local(shaken[0], shaken[1], c0, more, r)
+                line.append(round(self.value(res[2]), 1))
                 if self.beats(res, got):
                     got = res
                     trail += more
@@ -1019,7 +1023,8 @@ class Search2(Search):
                 trail = []
                 got = self.local(a0, at0, c0, trail, r)
             self.phase_log[-1].update(how=did(how, kicked, stripped), seconds=round(time.time() - t_r, 2),
-                                      evals=self.evals - e_r)
+                                      evals=self.evals - e_r, value=round(self.value(got[2]), 1),
+                                      best=round(self.value(best[2]), 1))
             if self.beats(got, best):
                 best = got
                 info = {'move': 'restart', 'start': r, 'shake': k, 'value': self.value(got[2]),
