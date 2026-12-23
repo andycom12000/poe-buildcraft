@@ -3,6 +3,7 @@
 usage: python poe2opt/optimize.py BUILD.xml --dps "Spark,Orb of Storms" [--edits 10] [--objective sum|orb]
                                   [--ehp-factor 1.0] [--workers 8] [--path-len N] [--ws-extra 2:2] [--out NAME]
                                   [--algo v2|v1] [--restarts 6] [--seeds 1|1,2,3] [--keystones]
+                                  [--limits FILE] [--model FILE]
 
 Each pool keeps its size (shared points, weapon set I points, weapon set II points; --ws-extra 2:2 gives pool 2 two
 more points). Ascendancy nodes stay as they are. Nodes PoB cannot fully parse, and allocated leaves PoB gives no value
@@ -35,6 +36,7 @@ import lint as L  # noqa: E402
 import objective as O  # noqa: E402
 import search2  # noqa: E402
 import tree as T  # noqa: E402
+import uptime  # noqa: E402
 from search import Search  # noqa: E402
 
 
@@ -43,17 +45,22 @@ def describe(tr, i):
     return '%s %s' % (n.get('dn'), ('[' + '; '.join(n.get('sd') or []) + ']') if n.get('type') != 'Notable' else '')
 
 
-def check_file(cfg, tr, path, build, limits, groups, final, log_name='opt_check.log', full=False):
+def check_file(cfg, tr, path, build, limits, groups, final, log_name='opt_check.log', full=False, ask=None):
     """(lint errors, largest relative CombinedDPS difference) of a written build file: lint against the build it came
     from, and PoB loading it afresh must give the numbers the search saw (final). full: the reload's result too, as a
-    third item (to compare every field, gems.max_rel_diff)."""
+    third item (to compare every field, gems.max_rel_diff). ask: what the search's evaluations asked on top
+    (search.Search.ask): the file is then evaluated the same way, scenes and all, since PoB's own page shows the
+    build's config (fidelity.py --model checks the scenes against that page)."""
     import engine as E
     with E.Worker(cfg, log_name=log_name) as w:
         found, _ = L.lint_file(w, tr, path, build, limits=limits)
         reload = w.call('reload', path=path.replace('\\', '/'), groups=groups)
+        if ask:
+            reload = w.call('eval', add=[], remove=[], groups=groups, ehp=True, **ask)
     errs = [f for f in found if f[0] == L.ERROR]
     rel = max(abs(x.get('CombinedDPS', 0) - y.get('CombinedDPS', 0)) / max(y.get('CombinedDPS', 1), 1)
-              for x, y in zip(final['groups'], reload['groups']))
+              for p, q in zip([final] + final.get('scenes', []), [reload] + reload.get('scenes', []))
+              for x, y in zip(p['groups'], q['groups']))
     return (errs, rel, reload) if full else (errs, rel)
 
 
@@ -148,6 +155,10 @@ def main():
     ap.add_argument('--seeds', default='1', help='v2: one seed, or several to keep the best of (e.g. 1,2,3)')
     ap.add_argument('--keystones', action='store_true',
                     help='let the search add and remove keystones (default: keep the build\'s keystones as they are)')
+    ap.add_argument('--limits', default=None, help='a limits file (limits.py) in place of limits relative to the build')
+    ap.add_argument('--model', default=None,
+                    help='an uptime model file (uptime.py): the objective averaged over the time the enemy is shocked, '
+                         'frozen, ... in place of the build\'s config')
     ap.add_argument('--algo', default='v2', choices=('v1', 'v2'), help='search version (default v2, search2.py)')
     a = ap.parse_args()
     seeds = parse_seeds(a.seeds)
@@ -172,7 +183,8 @@ def main():
             a.path_len = 4 if a.algo == 'v1' else 7
         kw = search_kw(a.algo, a.restarts, a.keystones, seeds)
         srch = cls(pool, tr, st['alloc'], st['attrs'], groups, a.objective, a.ehp_factor, a.edits, a.path_len,
-                   pool_limits, **kw)
+                   pool_limits, limits=O.Limits.load(a.limits, a.objective) if a.limits else None,
+                   model=uptime.Model.load(a.model, groups, s) if a.model else None, **kw)
         print('base: %s %.0f, EHP %.0f; pinned %d (zero value %d); travel attribute %s; %d evals' % (
             a.objective, srch.base_value, srch.base['groups'][0]['TotalEHP'], len(srch.pinned), len(srch.zero),
             srch.travel_attr, srch.evals))
@@ -182,7 +194,7 @@ def main():
         forks = fork_report(srch)
     out_xml = os.path.join(cfg['work'], '%s.xml' % a.out)
     buildxml.save(out_xml, buildxml.write_spec(xml, spec, alloc, attrs, title='poe2opt %s' % a.objective))
-    errs, rel = check_file(cfg, tr, out_xml, a.build, dict(pool_limits, asc=lim['asc']), groups, final)
+    errs, rel = check_file(cfg, tr, out_xml, a.build, dict(pool_limits, asc=lim['asc']), groups, final, ask=srch.ask)
     add, remove = T.diff(st['alloc'], st['attrs'], alloc, attrs)
     report = {
         'build': os.path.basename(a.build), 'algo': a.algo, 'objective': a.objective, 'edits_budget': a.edits,
@@ -201,6 +213,15 @@ def main():
         'pinned_parse_gap': [[i, describe(tr, i)] for i in sorted(srch.pinned - srch.zero)],
         'lint_errors': errs, 'reload_max_rel_diff': rel, 'file': out_xml,
     }
+    if a.limits or a.model:
+        report['limits'], report['model'], report['broken'] = a.limits, a.model, srch.limits.broken(final)
+    if srch.uptime:
+        cy = O.cycle(final) if a.objective == 'orb' else None
+        report['shares'], report['off'] = uptime.shares(final, cy), uptime.check(final, cy)
+        if uptime.upkeep(final):
+            report['upkeep'] = uptime.upkeep(final)
+        for x in report['off']:
+            print('uptime model: %s' % x)
     if seeds != [1]:
         report['seeds'] = seeds
     if forks:

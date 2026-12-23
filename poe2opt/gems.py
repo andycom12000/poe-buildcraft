@@ -84,7 +84,7 @@ def group_changes(orig, state):
 
 def tighter(base, other, kind):
     """The constraints whose quantity is closer to its bound in other than in base: EHP, an attribute shortfall,
-    spirit, a resistance, a resource's net (objective.Limits)."""
+    spirit, a resistance, a resource's net, a floor's number (objective.Limits)."""
     a, b = O.con_vector(base, kind), O.con_vector(other, kind)
     out = []
     if b['TotalEHP'] < a['TotalEHP'] - 1e-6:
@@ -100,6 +100,7 @@ def tighter(base, other, kind):
     for r in O.RESOURCES:
         if b['net' + r] < a['net' + r] - 1e-6:
             out.append(r)
+    out += [f for f in base.get('extra', {}) if b[f] < a[f] - 1e-6]
     return out
 
 
@@ -126,9 +127,10 @@ class GemSearch:
     pinned ({slot: why} of another GemSearch): the build's, when the tree is not the build's (alternate.py)."""
 
     def __init__(self, pool, info, groups, kind, limits=None, ehp_factor=1.0, tree=None, start=None, log=print,
-                 config_gems=False, exclude=(), free=(), pinned=None):
+                 config_gems=False, exclude=(), free=(), pinned=None, model=None):
         self.pool, self.groups, self.kind, self.log = pool, list(groups), kind, log
         self.tree = tree or ([], [])
+        self.ask = O.request(limits, model)
         self.cache, self.evals = {}, 0
         self.info = {g['index']: g for g in info['groups']}
         self.every = every = {int(k): v for k, v in info['candidates'].items()}
@@ -181,7 +183,7 @@ class GemSearch:
             if k not in self.cache and k not in queued:
                 queued.add(k)
                 todo.append((k, ('eval', {'add': self.tree[0], 'remove': self.tree[1], 'gems': [list(c) for c in k],
-                                          'groups': self.groups, 'ehp': True})))
+                                          'groups': self.groups, 'ehp': True, **self.ask})))
         if todo:
             for (k, _), r in zip(todo, self.pool.map([t[1] for t in todo])):
                 self.cache[k] = r
@@ -354,7 +356,7 @@ def main():
     with E.Worker(cfg, log_name='gems_check.log') as w:
         reload = w.call('reload', path=path.replace('\\', '/'), groups=groups)
     diff, field = max_rel_diff(final, reload)
-    broken = s.limits.broken(reload)
+    broken = s.limits.broken(final)     # the reload has no floors or scenes; diff says whether it is the same
 
     value = s.value(final)
     mana = {'net_base': O.net(s.base, a.objective, 'Mana'), 'net_final': O.net(final, a.objective, 'Mana'),

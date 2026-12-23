@@ -61,7 +61,10 @@ class Tree:
         return seen
 
     def reach(self, alloc):
-        """{mode: set of allocated main-tree nodes reachable for a node of that mode}, plus 'asc'."""
+        """{mode: set of allocated main-tree nodes reachable for a node of that mode} for shared and every weapon set,
+        plus 'asc'. A weapon set with no nodes yet reaches what shared does, so paths_from, frontier and nearest_path
+        may start it from any shared node (roadmap E0: when it grew only from the class start, weapon set 2 never got
+        a node from the bare start)."""
         adj, main = self.adj, self.main_set
         r0 = {i for i in self.class_starts if i in alloc}
         q = list(r0)
@@ -81,6 +84,8 @@ class Tree:
                         rk.add(v)
                         q.append(v)
             r[k] = rk
+        for k in (1, 2, 3):
+            r.setdefault(k, set(r0))
         asc = self.asc_set - self.start_set
         ra = {i for i in self.asc_starts if i in alloc}
         q = list(ra)
@@ -502,6 +507,38 @@ def from_start(tr, alloc, attrs, keep, travel_attr):
             todo -= set(path)
             pending -= set(path)
     return sk, at, sorted(left)
+
+
+def bare_start(tr, alloc, attrs, keep, travel_attr):
+    """The build's class start and ascendancy, with the nodes of keep ({node id: mode}, a keep file: keep.py) joined
+    to them by shortest paths as from_start joins the build's pins (roadmap E0). No other node of the build's tree is
+    read: keep's nodes need not be in it, and attribute nodes on the new paths take travel_attr. Returns (alloc, attrs,
+    the nodes it could not join)."""
+    own = {i: m for i, m in alloc.items() if tr.is_start(i) or tr.is_asc(i)}
+    base = dict(own)
+    for i, m in keep.items():
+        base.setdefault(i, m)
+    return from_start(tr, base, {i: x for i, x in attrs.items() if i in own}, set(keep), travel_attr)
+
+
+ATTR_NAMES = ('Strength', 'Dexterity', 'Intelligence')
+
+
+def attr_splits(tr, alloc, attrs):
+    """Every split of alloc's attribute nodes among the three attributes: [((strength, dexterity, intelligence),
+    attrs)]. Only how many take each attribute matters, not which (roadmap E0: on the bare start of p8, the guide's
+    split on other nodes gave the same search result), so the nodes take them in id order: strength first, then
+    dexterity, then intelligence. A node whose options leave out an attribute keeps its own and is not counted."""
+    ids = sorted(i for i in alloc if tr.nodes[i].get('attr')
+                 and set(ATTR_NAMES) <= set(tr.nodes[i].get('options') or ATTR_NAMES))
+    n, out = len(ids), []
+    for s in range(n + 1):
+        for d in range(n - s + 1):
+            at = dict(attrs)
+            for k, i in enumerate(ids):
+                at[i] = ATTR_NAMES[0] if k < s else ATTR_NAMES[1] if k < s + d else ATTR_NAMES[2]
+            out.append(((s, d, n - s - d), at))
+    return out
 
 
 def diff(base_alloc, base_attrs, alloc, attrs):

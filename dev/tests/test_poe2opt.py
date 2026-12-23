@@ -2,6 +2,7 @@
 and support gems), the tools that check results (identical.py, compare.py), deliver.py, the statistics of
 linearity.py, suite.py's table, gems.py's rules for which supports may go where, alternate.py's tree test and
 plan.py's model (its solver tests need scipy, which CI does not install: they are skipped without it)."""
+import copy
 import json
 import os
 import sys
@@ -14,12 +15,16 @@ sys.path.insert(0, os.path.join(ROOT, 'poe2opt'))
 import alternate  # noqa: E402
 import buildxml  # noqa: E402
 import compare  # noqa: E402
+import coverage  # noqa: E402
+import givenup  # noqa: E402
 import deliver  # noqa: E402
 import gems  # noqa: E402
 import identical  # noqa: E402
+import keep as K  # noqa: E402
 import limits as LF  # noqa: E402
 import linearity  # noqa: E402
 import lint  # noqa: E402
+import mechanics  # noqa: E402
 import objective as O  # noqa: E402
 import optimize  # noqa: E402
 import plan  # noqa: E402
@@ -28,6 +33,7 @@ import search2  # noqa: E402
 import suite  # noqa: E402
 import topdown  # noqa: E402
 import tree as T  # noqa: E402
+import uptime  # noqa: E402
 
 
 def node(i, typ='Normal', linked=(), **kw):
@@ -79,6 +85,14 @@ class TreeRules(unittest.TestCase):
         alloc = {1: 0, 2: 0, 5: 0}
         self.assertEqual(tr().paths_from(alloc, 0, 3)[6], [6])
         self.assertNotIn(6, tr().paths_from(alloc, 2, 3))
+
+    def test_empty_weapon_set_grows_from_shared(self):
+        # a weapon set with no nodes yet may hang its first node on any shared node, not only on the class start
+        alloc = {1: 0, 2: 0}
+        self.assertEqual(sorted(tr().paths_from(alloc, 2, 3)), [3, 4, 5, 7])
+        self.assertEqual(tr().paths_from(alloc, 2, 3)[4], [3, 4])
+        self.assertEqual(tr().frontier(alloc, 1), {3, 5})
+        self.assertEqual(tr().reach(alloc)[2], {1, 2})
 
     def test_paths_never_pass_a_keystone(self):
         self.assertNotIn(8, tr().paths_from({1: 0, 2: 0, 5: 0}, 0, 3))
@@ -363,6 +377,359 @@ class LimitsFile(unittest.TestCase):
         O.Limits.from_dict(dict(d, _note='notes are kept out'), 'sum')
 
 
+class LimitFloors(unittest.TestCase):
+    FIELD = 'ChaosMaximumHitTaken'
+
+    def res(self, chaos):
+        return dict(LIMITS_BASE, extra={self.FIELD: chaos})
+
+    def limits(self, least=1000):
+        return O.Limits.from_dict(dict(O.Limits(LIMITS_BASE).as_dict(), floors={self.FIELD: least}))
+
+    def test_every_view_of_a_floor_agrees(self):
+        lim = self.limits()
+        low, high = self.res(900), self.res(1000)
+        self.assertEqual((lim.broken(low), lim.broken(high)), ([self.FIELD], []))
+        self.assertEqual([n for n, _, _, ok in lim.report(low) if not ok], [self.FIELD])
+        a, b = O.con_vector(low), O.con_vector(high)
+        self.assertEqual((lim.missed(a), lim.missed(b)), ([self.FIELD], []))
+        self.assertAlmostEqual(lim.violation(a) - lim.violation(b), 0.1)
+        self.assertEqual(lim.violation_sum(b, {self.FIELD: -100}), lim.violation(a))
+
+    def test_the_file_keeps_floors_and_leaves_them_out_when_there_are_none(self):
+        lim = self.limits()
+        self.assertEqual(O.Limits.from_dict(json.loads(json.dumps(lim.as_dict()))).floors, {self.FIELD: 1000})
+        self.assertNotIn('floors', O.Limits(LIMITS_BASE).as_dict())
+        with self.assertRaises(ValueError):
+            O.Limits.from_dict(dict(lim.as_dict(), floors={'ChaosHit': 1}))
+
+    def test_only_limits_with_floors_ask_for_more(self):
+        self.assertEqual(O.request(O.Limits(LIMITS_BASE)), {})
+        self.assertEqual(O.request(self.limits()), {'extra': [self.FIELD]})
+        with self.assertRaises(ValueError):
+            self.limits().broken(LIMITS_BASE)                       # not asked for: not a zero
+
+    def test_chaos_floor(self):
+        hits = {'PhysicalMaximumHitTaken': 2500, 'FireMaximumHitTaken': 5000, 'ColdMaximumHitTaken': 5000,
+                'LightningMaximumHitTaken': 5000}
+        self.assertEqual(LF.chaos_floor(dict(hits, ChaosMaximumHitTaken=1e6)), 1000)    # immune
+        self.assertEqual(LF.chaos_floor(dict(hits, ChaosMaximumHitTaken=700)), 700)     # the build still passes
+
+    def test_the_default_command_takes_a_chaos_floor(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, 'limits.json')
+            self.assertEqual(LF.main(['default', '--ehp', '2500', '--chaos-hit', '900', '--out', out]), 0)
+            self.assertEqual(O.Limits.load(out).floors, {self.FIELD: 900})
+
+
+def uptime_answer(shock=5.0, freeze=0.0, values=(100, 80, 50, 130), rate=2.0, **more):
+    """An evaluation asked with an uptime model: one DPS skill; values: fresh, shocked, not shocked, frozen."""
+    g = [{'groups': [{'CombinedDPS': v}]} for v in values]
+    return dict(g[0], scenes=g[1:], model={'share': [1.0], 'dps': 1, 'config': uptime.CONFIG},
+                ailments=[dict({'HitRate': rate, 'HitChance': 100, 'ShockChance': shock, 'ShockDuration': 8,
+                                'FreezeBuildupAvg': freeze, 'FreezeDurationMod': 1}, **more)])
+
+
+class Uptime(unittest.TestCase):
+    def test_the_freeze_share_follows_pobs_model(self):
+        # numbers from running PoB's calcFreezeRate (hit by hit) at 1000 hits per second, times 4 seconds
+        for per_second, frozen in ((0.5, 1.8838), (2, 6.4171), (10, 17.9107), (60, 28.5735)):
+            self.assertAlmostEqual(100 * uptime.frozen_share(per_second), frozen, delta=0.003)
+        got = [uptime.frozen_share(b / 10) for b in range(1, 3000)]
+        self.assertTrue(all(0 < x < 1 for x in got))
+        self.assertEqual((uptime.frozen_share(0), uptime.frozen_share(5, 0)), (0, 0))
+        self.assertGreater(uptime.frozen_share(5, 6), uptime.frozen_share(5, 4))        # longer freezes
+
+    def test_shares_add_up_and_follow_the_chance(self):
+        s = uptime.shares(uptime_answer(shock=5), None)
+        self.assertAlmostEqual(s['fresh'], 1 - 0.95 ** 8)
+        self.assertAlmostEqual(s['fresh'] + s['shocked'], 1 - 0.95 ** 16)
+        self.assertAlmostEqual(s['fresh'] + s['shocked'] + s['none'], 1)
+        never, always = uptime.shares(uptime_answer(shock=0), None), uptime.shares(uptime_answer(shock=100), None)
+        self.assertEqual((never['none'], always['fresh']), (1, 1))
+
+    def test_the_objective_is_the_average_over_the_states(self):
+        self.assertEqual(O.value(uptime_answer(shock=0)), 50)       # cannot shock: no bonus for a shocked enemy
+        self.assertEqual(O.value(uptime_answer(shock=100)), 100)
+        r = uptime_answer(shock=5)
+        s = uptime.shares(r, None)
+        self.assertAlmostEqual(O.value(r), 100 * s['fresh'] + 80 * s['shocked'] + 50 * s['none'])
+        # frozen part of the time: that share of what frozen adds
+        f = uptime.frozen_share(2.0 * 3)
+        self.assertAlmostEqual(O.value(uptime_answer(shock=100, freeze=3)), 100 * (1 + 0.3 * f))
+
+    def test_net_mana_is_averaged_over_the_states(self):
+        # 20 mana a second only while an enemy was shocked recently (the scenes' first two entries lack it)
+        def res(shock):
+            r = uptime_answer(shock=shock)
+            for x, regen in zip([r] + r['scenes'], (120, 100, 100, 120)):
+                x['groups'][0].update(ManaRegenRecovery=regen, ManaPerSecondCost=110)
+            return r
+        self.assertAlmostEqual(O.net(res(0)), -10)
+        self.assertAlmostEqual(O.net(res(100)), 10)
+        self.assertAlmostEqual(O.net(res(5)), -10 + 20 * (1 - 0.95 ** 8))
+        self.assertAlmostEqual(O.con_vector(res(5))['netMana'], O.net(res(5)))
+        plain = res(0)
+        del plain['model']
+        self.assertEqual(O.net(plain), 10)          # no model: the config as the build has it
+
+    def kept(self, duration=10.0, cooldown=8.0, curse=True, storm=None, **more):
+        """An answer whose model keeps a curse up (2 casts a second, 40 mana, 4 life), and a storm when asked."""
+        r = uptime_answer(shock=100)
+        for x in [r] + r['scenes']:
+            x['groups'][0].update(Mana=1000, ManaRegenRecovery=100, ManaPerSecondCost=60, LifePerSecondCost=6)
+        r['model'] = dict(r['model'], upkeep=[dict({'name': 'Weakness', 'group': 3}, **({'curse': True} if curse else {}))])
+        r['upkeep'] = [dict({'Duration': duration, 'Cooldown': cooldown, 'CastRate': 2, 'ManaCost': 40, 'LifeCost': 4}, **more)]
+        if duration < cooldown:
+            r['without'] = {'groups': [{'CombinedDPS': 60}]}
+        if storm:
+            r['model']['upkeep'].append({'name': 'Mana Tempest', 'group': 4, 'storm': storm})
+            r['upkeep'].append({'Cooldown': 1, 'CastRate': 4})
+        return r
+
+    def test_upkeep_takes_time_mana_and_life(self):
+        r = self.kept()                             # every 10 s: half a second, 40 mana, 4 life
+        self.assertEqual(uptime.period(r['model']['upkeep'][0], r['upkeep'][0]), 10)
+        self.assertAlmostEqual(O.value(r), 100 * 0.95)
+        self.assertAlmostEqual(O.net(r), 100 - 0.95 * 60 - 4)
+        self.assertAlmostEqual(O.net(r, resource='Life'), -0.95 * 6 - 0.4)
+        self.assertAlmostEqual(O.con_vector(r)['netLife'], O.net(r, resource='Life'))
+        self.assertEqual(uptime.hit_rates(r, None), [2 * 0.95])
+        plain = uptime_answer(shock=100)
+        self.assertIsNone(uptime.upkeep(plain))
+        self.assertEqual((O.value(plain), uptime.hit_rates(plain, None)), (100, [2]))
+
+    def test_a_curse_shorter_than_its_cooldown_is_gone_for_the_rest(self):
+        r = self.kept(duration=6)                   # every 8 s, there for 6: 100 with it, 60 without
+        self.assertAlmostEqual(O.value(r), (1 - 0.5 / 8) * (0.75 * 100 + 0.25 * 60))
+        near = self.kept(duration=7.999999)
+        self.assertAlmostEqual(O.value(near), O.value(self.kept(duration=8)), places=3)     # no step at the cooldown
+        self.assertGreater(O.value(self.kept(duration=7)), O.value(r))
+        self.assertAlmostEqual(O.value(self.kept(duration=6, curse=False)), 100 * (1 - 0.5 / 8))    # not a curse
+
+    def test_the_storm_drains_what_is_spent_in_it(self):
+        r = self.kept(storm=2)                      # 2 s standing, 2 lingering: cast every 4 s, a quarter second each
+        rest = 1 - 0.05 - 0.0625
+        spent = rest * 66 + 4.4
+        drain = (10 * 2 + 0.3 * spent * 2 * 2 / 2) / 4
+        self.assertAlmostEqual(uptime.storm_drain(r, spent), drain)
+        self.assertAlmostEqual(O.net(r), 100 - rest * 60 - 4 - drain)
+        self.assertEqual(uptime.storm_drain(self.kept(), 50), 0)
+
+    def test_same_sees_what_only_moves_upkeep(self):
+        self.assertTrue(O.same(self.kept(), self.kept()))
+        for change in ({'duration': 11.0}, {'cooldown': 9.0}, {'ManaCost': 41}, {'LifeCost': 5}, {'CastRate': 2.1},
+                       {'duration': 6.0}):
+            self.assertFalse(O.same(self.kept(), self.kept(**change)), change)
+
+    def test_a_model_names_its_upkeep(self):
+        names = {1: 'Spark', 2: 'Orb of Storms', 5: 'Weakness', 6: 'Mana Tempest'}
+        d = {'skills': {'Spark': 1, 'Orb of Storms': 1}}
+        self.assertNotIn('upkeep', uptime.Model(d, [1, 2], names).request())
+        ask = uptime.Model(dict(d, upkeep={'Weakness': {'curse': True}, 'Mana Tempest': {'storm': 2}}), [1, 2], names).request()
+        self.assertEqual(ask['upkeep'], [{'group': 5, 'curse': True}, {'group': 6}])
+        self.assertEqual([u['name'] for u in ask['model']['upkeep']], ['Weakness', 'Mana Tempest'])
+        for bad in ({'Spark': {}}, {'Comet': {}}, {'Weakness': {'hex': True}}, {'Mana Tempest': {'storm': 0}},
+                    {'Weakness': {'curse': True}, 'Mana Tempest': {'curse': True}}):
+            with self.assertRaises(ValueError):
+                uptime.Model(dict(d, upkeep=bad), [1, 2], names)
+        r = self.kept(CastRate=0)
+        with self.assertRaises(ValueError):
+            O.value(r)                              # cannot be cast: an error, not free
+
+    def test_the_scenes_are_the_states(self):
+        shocked, none, frozen = [dict(uptime.FRESH, **s) for s in uptime.SCENES]
+        S, R, F, FR = uptime.SHOCKED, uptime.SHOCKED_RECENTLY, uptime.FROZEN, uptime.FROZEN_RECENTLY
+        self.assertEqual(shocked, {S: True, R: False, F: False, FR: False})
+        self.assertEqual(none, {S: False, R: False, F: False, FR: False})       # nothing for free when never shocked
+        self.assertEqual(frozen, {S: True, R: True, F: True, FR: True})
+
+    def test_the_whole_cycle_by_hand(self):
+        # main 2 casts/s, orbs 1/s, one orb: 1 s casting it, 3 s of the main skill, 6 bolts; the curse takes half a
+        # second every 10; the third skill hits all the time
+        def groups(main, orb):
+            return {'groups': [{'CombinedDPS': main, 'Speed': 2, 'ManaPerSecondCost': 40, 'ManaRegenRecovery': 30},
+                               {'CombinedDPS': orb, 'Speed': 1, 'ManaPerSecondCost': 80, 'Duration': 8}]}
+        r = dict(groups(100, 60), scenes=[groups(100, 60), groups(50, 30), groups(200, 120)],
+                 model={'share': [1, 0.5, 0.25], 'dps': 2, 'config': uptime.CONFIG,
+                        'upkeep': [{'name': 'Weakness', 'group': 3, 'curse': True}]},
+                 ailments=[{'HitRate': 2, 'ShockChance': 0}, {'HitRate': 1, 'ShockChance': 100}, {'HitRate': 4}],
+                 upkeep=[{'Duration': 10, 'Cooldown': 8, 'CastRate': 2, 'ManaCost': 40}])
+        rates = uptime.hit_rates(r, O.cycle(r))
+        for got, want in zip(rates, (2 * 0.75 * 0.95, 6 / 4 * 0.5 * 0.95, 1.0)):
+            self.assertAlmostEqual(got, want)       # the upkeep takes nothing from the third skill
+        # the orb's bolts always shock and come more than once in 4 s: always freshly shocked
+        self.assertAlmostEqual(O.value(r, 'orb'), (100 * 3 + 6 * 60) / 4 * 0.95)
+        self.assertAlmostEqual(O.net(r, 'orb'), 30 - 0.95 * (40 * 3 + 80) / 4 - 4)
+
+    def test_how_long_a_shock_and_a_freeze_last(self):
+        self.assertGreater(uptime.shares(uptime_answer(ShockDuration=16), None)['shocked'],
+                           uptime.shares(uptime_answer(), None)['shocked'])
+        self.assertGreater(uptime.shares(uptime_answer(freeze=2, FreezeDurationMod=1.5), None)['frozen'],
+                           uptime.shares(uptime_answer(freeze=2), None)['frozen'])
+
+    def test_same_sees_every_part_of_an_answer(self):
+        base = self.kept(duration=6)
+        base['extra'] = {'ChaosMaximumHitTaken': 900}
+        def changed(path, v):
+            r = copy.deepcopy(base)
+            at = r
+            for k in path[:-1]:
+                at = at[k]
+            at[path[-1]] = v
+            return r
+        self.assertTrue(O.same(base, copy.deepcopy(base)))
+        for path in (('scenes', 1, 'groups', 0, 'CombinedDPS'), ('without', 'groups', 0, 'CombinedDPS'),
+                     ('extra', 'ChaosMaximumHitTaken'), ('groups', 0, 'LifeRegenRecovery'),
+                     ('groups', 0, 'LifePerSecondCost'), ('groups', 0, 'ReqInt'), ('ailments', 0, 'CritChance')):
+            self.assertFalse(O.same(base, changed(path, 7)), path)
+
+    def test_a_storm_that_ends_before_its_cooldown_is_refused(self):
+        r = self.kept(storm=2)
+        r['upkeep'][1]['Cooldown'] = 3
+        with self.assertRaises(ValueError):
+            O.value(r)
+
+    def test_the_search_asks_for_what_the_objective_reads(self):
+        asked = []
+
+        class Pool(FakePool):
+            def map(self, items):
+                asked.extend(q for _, q in items)
+                out = super().map(items)
+                for r in out:
+                    r.update(extra={'ChaosMaximumHitTaken': 900}, model=model.request()['model'],
+                             ailments=[{'HitRate': 1, 'ShockChance': 100}],
+                             scenes=[{'groups': r['groups']} for _ in uptime.SCENES])
+                return out
+        model = uptime.Model({'skills': {'Spark': 1}}, [1], {1: 'Spark'})
+        lim = O.Limits.from_dict(dict(O.Limits(LIMITS_BASE).as_dict(), floors={'ChaosMaximumHitTaken': 800}))
+        search.Search(Pool({1: 0, 2: 0}, {}), T.Tree(SEARCH_NODES, 1), {1: 0, 2: 0}, {}, [1], 'sum', 1.0, 10, 3,
+                      {'shared': 9}, log=lambda *_: None, limits=lim, model=model)
+        self.assertTrue(asked)
+        for q in asked:
+            self.assertEqual((q['extra'], q['scenes'], q['ailments'], q['config'][uptime.SPELLS_CAST]),
+                             (['ChaosMaximumHitTaken'], list(uptime.SCENES), [1], 1))
+
+    def test_faster_freezing_is_worth_something(self):
+        # what the build's config cannot see: a node that only adds buildup (Inescapable Cold)
+        self.assertGreater(O.value(uptime_answer(freeze=1.4)), O.value(uptime_answer(freeze=1.0)))
+        self.assertFalse(O.same(uptime_answer(freeze=1.4), uptime_answer(freeze=1.0)))
+        self.assertTrue(O.same(uptime_answer(), uptime_answer()))
+
+    def test_hits_of_the_orb_cycle(self):
+        r = uptime_answer()
+        r['ailments'] = [{'HitRate': 4, 'HitChance': 100}, {'HitRate': 1, 'HitChance': 50},
+                         {'HitRate': 5, 'HitChance': 100}]
+        r['model'] = {'share': [1, 1, 0.25], 'dps': 2}
+        # 3 orbs, 1 s casting orbs, 3 s of the main skill, 6 bolts per orb
+        self.assertEqual(uptime.hit_rates(r, (3, 1, 3, 6)), [3, 18 / 4 * 0.5, 1.25])
+
+    def test_a_model_names_every_dps_skill(self):
+        names = {1: 'Spark', 2: 'Orb of Storms', 5: 'Firestorm'}
+        m = uptime.Model({'skills': {'Spark': 1, 'Orb of Storms': 1, 'Firestorm': 0.25}}, [2, 1], names)
+        self.assertEqual((m.groups, m.share, m.dps), ([2, 1, 5], [1, 1, 0.25], 2))
+        ask = m.request()
+        self.assertEqual(len(ask['scenes']), 3)
+        self.assertTrue(ask['config'][uptime.SHOCKED] and not ask['config'][uptime.FROZEN])
+        self.assertEqual(ask['config'][uptime.SPELLS_CAST], 3)          # each skill of the model, cast within 8 s
+        for bad in ({'skills': {'Spark': 1}}, {'skills': {'Spark': 1, 'Orb of Storms': 1, 'Comet': 1}},
+                    {'skills': {'Spark': 1, 'Orb of Storms': 1}, 'config': {uptime.SHOCKED: True}},
+                    {'skills': {'Spark': 1, 'Orb of Storms': 1}, 'skill': 1}, {}):
+            with self.assertRaises(ValueError):
+                uptime.Model(bad, [1, 2], names)
+
+    def test_check_names_what_the_tree_does_not_do(self):
+        both = uptime_answer(ChillChanceOnHit=100, IgniteChancePerHit=100, CritChance=30)
+        self.assertEqual(uptime.check(both, None), [])
+        self.assertEqual(uptime.check(uptime_answer(ChillChanceOnHit=100, CritChance=30), None),
+                         ['ignited recently 0% of the time, taken as always'])
+        rare = uptime_answer(ChillChanceOnHit=100, IgniteChancePerHit=100, CritChance=5)     # 8 hits in 4 s
+        self.assertEqual(uptime.check(rare, None), ['crit recently 34% of the time, taken as always'])
+        both['model']['config'] = {k: v for k, v in uptime.CONFIG.items() if k != 'conditionCritRecently'}
+        self.assertEqual(uptime.check(both, None), [])              # 8 hits at 30% in 4 s: it holds anyway
+        rare['model']['config'] = both['model']['config']
+        self.assertEqual(uptime.check(rare, None), ["crit recently 34% of the time, left to the build's config"])
+        both['model']['config'] = dict(uptime.CONFIG, conditionEnemyChilled=False)
+        self.assertEqual(uptime.check(both, None), ['chilled 100% of the time, taken as never'])
+
+    def test_a_skill_that_hits_less_often_than_that(self):
+        # one hit every 6 s that always chills: within the last 4 s two times in three, within 8 s always
+        self.assertAlmostEqual(uptime.seen_within([1 / 6], [100], [4]), 2 / 3)
+        self.assertEqual(uptime.seen_within([1 / 6], [100], [8]), 1)
+        self.assertAlmostEqual(uptime.seen_within([1 / 6, 2], [100, 5], [4, 4]), 1 - 1 / 3 * 0.95 ** 8)
+        self.assertEqual(uptime.seen_within([0, 3], [100, 0], [4, 4]), 0)
+
+
+class Coverage(unittest.TestCase):
+    def verdict(self, dps=0, **fields):
+        base = dict(LIMITS_BASE['groups'][0], CombinedDPS=1000, StunThreshold=500)
+        w = dict(base, CombinedDPS=1000 - dps)
+        for k, v in fields.items():
+            w[k] = w.get(k, 0) - v
+        return coverage.verdict({'groups': [base]}, {'groups': [w]}, 'sum')[0]
+
+    def test_verdicts(self):
+        self.assertEqual(self.verdict(dps=5), 'scored')
+        self.assertEqual(self.verdict(FireResist=10), 'scored')
+        self.assertEqual(self.verdict(ReqInt=-5), 'scored')         # having it lowers a requirement
+        self.assertEqual(self.verdict(dps=-5), 'worse')
+        self.assertEqual(self.verdict(dps=-5, FireResist=10), 'scored')     # a cost and a benefit: seen
+        self.assertEqual(self.verdict(ChaosResist=10), 'read')
+        self.assertEqual(self.verdict(), 'blind')
+
+    def test_a_pin_leaves_the_list_only_when_it_is_scored(self):
+        got = {1: ('scored', 1, {}), 2: ('read', 0, {}), 3: ('blind', 0, {}), 4: ('blind', 0, {})}
+        self.assertEqual(coverage.pins({1, 2, 3, 9}, got), [2, 3])
+
+
+class GivenUp(unittest.TestCase):
+    def test_a_row_shows_what_differs(self):
+        fields = (('Life', 'life'), ('ChaosMaximumHitTaken', 'largest chaos hit'), ('ChainMax', 'chains'))
+        rs = givenup.rows([{'Life': 1, 'ChaosMaximumHitTaken': 1e6},
+                           {'Life': 1441, 'ChaosMaximumHitTaken': 1925}], fields)
+        self.assertEqual([r[0] for r in rs], ['life', 'largest chaos hit'])     # nobody has chains
+        text = '\n'.join(givenup.table(['guide', 'tree'], [('character', rs), ('Spark', [])]))
+        self.assertIn('immune', text)
+        self.assertNotIn('Spark', text)
+
+    def test_columns_of_files_with_like_names(self):
+        names, legend = givenup.labels(['x/guide.xml', 'x/new_p8_bare_ilpsf.xml', 'x/old_p8_bare_ilpsf.xml'])
+        self.assertEqual(len(set(names)), 3)
+        self.assertTrue(legend[2].endswith('old_p8_bare_ilpsf.xml'))
+
+    def test_what_counts_as_a_difference(self):
+        self.assertFalse(givenup.differs([1.5, 1.5, 1.501]))
+        self.assertTrue(givenup.differs([1.5, 1.5, 1.6]))
+        self.assertTrue(givenup.differs([2, None]))
+
+
+class ConfigInputs(unittest.TestCase):
+    def test_a_number_is_written_as_one(self):
+        xml = '<Config activeConfigSet="1"><ConfigSet id="1"><Input number="2" name="spells"/></ConfigSet></Config>'
+        got = buildxml.set_config(xml, {'spells': 4, 'shocked': True, 'chilled': False})
+        self.assertEqual(got.count('name="spells"'), 1)
+        self.assertIn('<Input number="4" name="spells"/>', got)
+        self.assertIn('<Input boolean="true" name="shocked"/>', got)
+        self.assertNotIn('chilled', got)
+
+    def test_conditions_the_model_leaves_alone_are_listed(self):
+        xml = ('<Config activeConfigSet="2"><ConfigSet id="1"><Input boolean="true" name="other"/></ConfigSet>'
+               '<ConfigSet id="2"><Input boolean="true" name="conditionInfusionConsumedRecently"/>'
+               '<Input boolean="true" name="conditionEnemyChilled"/><Input boolean="true" name="conditionEnemyShocked"/>'
+               '<Input boolean="false" name="off"/><Input number="4" name="n"/></ConfigSet></Config>')
+        on = buildxml.ticked(xml)
+        self.assertEqual(on, ['conditionEnemyChilled', 'conditionEnemyShocked', 'conditionInfusionConsumedRecently'])
+        self.assertEqual(uptime.unmodelled(on, uptime.CONFIG), ['conditionInfusionConsumedRecently'])
+
+
+try:
+    import scipy  # noqa: F401
+    HAVE_SCIPY = True
+except ImportError:
+    HAVE_SCIPY = False
+
+
 class FakePool:
     """Evaluates a tree as the sum of its nodes' values, the way the worker would answer (differences from the base);
     TotalEHP is 100 plus the nodes' ehp."""
@@ -470,6 +837,225 @@ class FromStart(unittest.TestCase):
         t = T.Tree(nodes, 1)
         _, at, _ = T.from_start(t, {1: 0, 2: 0, 5: 0, 6: 0}, {2: 'Strength'}, {6}, 'Intelligence')
         self.assertEqual(at, {2: 'Strength', 5: 'Intelligence'})
+
+
+class BareStart(unittest.TestCase):
+    def test_the_builds_pins_as_a_keep_file_give_the_zero_start(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        full = {i: 0 for i in range(1, 8)}
+        self.assertEqual(T.bare_start(t, full, {}, {7: 0}, 'x'), T.from_start(t, full, {}, {7}, 'x'))
+        self.assertEqual(T.bare_start(t, full, {}, {4: 0, 7: 0}, 'x'), T.from_start(t, full, {}, {4, 7}, 'x'))
+
+    def test_no_other_node_of_the_build_is_read(self):
+        t = T.Tree(SEARCH_NODES, 1)
+        # f7 is not in the build: it is joined all the same, in the keep file's pool
+        self.assertEqual(T.bare_start(t, {1: 0}, {}, {7: 1}, 'x'), ({1: 0, 2: 0, 5: 0, 6: 0, 7: 1}, {}, []))
+        self.assertEqual(T.bare_start(t, {i: 0 for i in range(1, 8)}, {}, {}, 'x')[0], {1: 0})
+        # attribute nodes on the path take the travel attribute, not the build's
+        nodes = [dict(n, attr=True) if n['id'] in (2, 5) else n for n in SEARCH_NODES]
+        _, at, _ = T.bare_start(T.Tree(nodes, 1), {1: 0, 2: 0, 5: 0, 6: 0}, {2: 'Strength'}, {6: 0}, 'Intelligence')
+        self.assertEqual(at, {2: 'Intelligence', 5: 'Intelligence'})
+
+    def test_a_blocked_keystone_and_a_parse_gap_are_joined(self):
+        # the build has neither K6 nor e20 (a parse gap); a search built on it has blocked the keystones it lacks
+        t = tr()
+        t.blocked = {6}
+        alloc, _, left = T.bare_start(t, {1: 0, 2: 0, 3: 0, 10: 0, 11: 0, 12: 0}, {}, {6: 0, 20: 0}, 'x')
+        self.assertEqual((sorted(alloc), left), ([1, 2, 3, 4, 5, 6, 10, 11, 12, 20], []))
+        self.assertEqual(t.blocked, {6})
+
+    def test_the_ascendancy_comes_from_the_build(self):
+        alloc, _, left = T.bare_start(tr(), {1: 0, 2: 0, 5: 0, 10: 0, 11: 0, 12: 0}, {}, {4: 0}, 'x')
+        self.assertEqual((alloc, left), ({1: 0, 2: 0, 3: 0, 4: 0, 10: 0, 11: 0, 12: 0}, []))
+
+
+class AttrSplits(unittest.TestCase):
+    #   S1 - t2 - t3 - t4 (attribute nodes; t4 offers strength and dexterity only) - n5
+    NODES = [node(1, 'ClassStart', [2]), node(2, linked=[1, 3], attr=True), node(3, linked=[2, 4], attr=True),
+             node(4, linked=[3, 5], attr=True, options=['Strength', 'Dexterity']), node(5, 'Notable', [4])]
+
+    def test_every_split_once(self):
+        t = T.Tree(self.NODES, 1)
+        splits = T.attr_splits(t, {i: 0 for i in range(1, 6)}, {4: 'Dexterity'})
+        self.assertEqual([s for s, _ in splits], [(0, 0, 2), (0, 1, 1), (0, 2, 0), (1, 0, 1), (1, 1, 0), (2, 0, 0)])
+        # strength first, in id order; t4 keeps its own
+        self.assertEqual(dict(splits)[(1, 0, 1)], {2: 'Strength', 3: 'Intelligence', 4: 'Dexterity'})
+
+    def test_the_split_the_search_scores_best(self):
+        t = T.Tree(self.NODES, 1)
+
+        def srch(per_int, per_short):
+            class Lim:
+                @staticmethod
+                def violation(vec):
+                    return max(0.0, vec['ReqStr'] - vec['Str']) / per_short
+
+                @staticmethod
+                def broken(r):
+                    g = r['groups'][0]
+                    return ['Str'] if g['Str'] < g['ReqStr'] else []
+
+            class Srch:
+                tr, limits = t, Lim
+
+                @staticmethod
+                def evaluate(states):
+                    out = []
+                    for _, at in states:
+                        xs = [at[i] for i in (2, 3)]
+                        out.append({'groups': [{'CombinedDPS': 100 + per_int * xs.count('Intelligence'),
+                                                'Str': 5 * xs.count('Strength'), 'ReqStr': 5}]})
+                    return out
+
+                @staticmethod
+                def value(r):
+                    return r['groups'][0]['CombinedDPS']
+            return Srch
+
+        alloc = {i: 0 for i in range(1, 6)}
+        start = {2: 'Intelligence', 3: 'Intelligence', 4: 'Dexterity'}
+        # all intelligence is worth most and is short of strength: one strength node is the best score
+        split, at, before, after = suite.pick_split(srch(10, 5), alloc, start, 'sum')
+        self.assertEqual((split, at[2], at[3]), ((1, 0, 1), 'Strength', 'Intelligence'))
+        self.assertEqual((before, after), (120 - 2 * 120 * 1, 110))
+        # a shortfall the score would pay for (160 - 2 * 160 * 5 / 100 > 130): the requirement still comes first
+        split, _, before, after = suite.pick_split(srch(30, 100), alloc, start, 'sum')
+        self.assertEqual((split, before > after), ((1, 0, 1), True))
+
+
+class KeepFile(unittest.TestCase):
+    def test_reads_back(self):
+        t = tr()
+        k = K.from_dict({'_note': 'x', 'keep': [{'id': 4, 'name': 'n4'}, {'id': 6, 'pool': 'shared'},
+                                                {'id': 8, 'pool': 'ws2'}]}, t)
+        self.assertEqual(k, {4: 0, 6: 0, 8: 2})
+        self.assertEqual(K.from_dict(json.loads(K.text(K.to_dict(k, t))), t), k)
+        self.assertEqual(K.keystones(k, t), {6})
+
+    def test_a_wrong_file_is_refused(self):
+        t = tr()
+        for d in ({'keep': [{'id': 6, 'pool': 'ws1'}]},               # a keystone is always shared
+                  {'keep': [{'id': 7}]},                               # an attribute node
+                  {'keep': [{'id': 11}]},                              # ascendancy: the build file gives it
+                  {'keep': [{'id': 1}]},                               # the class start
+                  {'keep': [{'id': 4}, {'id': 4}]},                    # twice
+                  {'keep': [{'id': 4, 'name': 'n5'}]},                 # not its name
+                  {'keep': [{'id': 99}]},                              # not on the tree
+                  {'keep': [{'id': 4, 'pool': 'ws4'}]},
+                  {'keep': [{'id': 4, 'mode': 0}]},                    # a misspelt field
+                  {'keep': [], 'pins': []},
+                  {}):
+            with self.assertRaises(ValueError, msg=d):
+                K.from_dict(d, t)
+
+    def test_from_pins(self):
+        alloc = {1: 0, 2: 0, 3: 0, 4: 1, 7: 0, 10: 0, 11: 0}
+        self.assertEqual(K.from_pins(tr(), alloc, {1, 4, 7, 11, 8}), ({4: 1}, [1, 7, 11]))
+
+
+class DefaultLimits(unittest.TestCase):
+    def test_defaults_without_a_build(self):
+        lim = O.Limits.from_dict(json.loads(LF.text(LF.defaults('orb', 3000))), 'orb')
+        self.assertEqual((lim.ehp, lim.spirit), (3000, 0))
+        self.assertEqual(set(lim.res.values()), {75})
+        self.assertEqual(set(lim.short.values()), {0})
+        self.assertEqual(set(lim.sustain.values()), {0})
+
+    def test_the_default_command_writes_a_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, 'limits.json')
+            self.assertEqual(LF.main(['default', '--ehp', '2500', '--objective', 'sum', '--out', out]), 0)
+            self.assertEqual(O.Limits.load(out, 'sum').ehp, 2500)
+
+
+class SuiteSearchArgs(unittest.TestCase):
+    def test_pins_reach_the_search(self):
+        import argparse
+        t = T.Tree(SEARCH_NODES, 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        ctx = {'pool': FakePool(base, SEARCH_VALUES), 'tr': t, 'alloc': base, 'attrs': {}, 'groups': [],
+               'objective': 'sum', 'budget': 10, 'pool_limits': {'shared': 3}}
+        a = argparse.Namespace(search2_restarts=None, restarts=0)
+        _, alloc, _ = suite.run_search2(ctx, None, 1, a)
+        self.assertEqual(sorted(alloc), [1, 2, 5, 6])
+        # c4 kept: the search cannot give its branch back for the better one
+        _, alloc, _ = suite.run_search2(dict(ctx, search_kw={'pins': ({4}, set())}), None, 1, a)
+        self.assertEqual(sorted(alloc), [1, 2, 3, 4])
+
+    @unittest.skipUnless(HAVE_SCIPY, 'scipy not installed')
+    def test_a_kept_node_outside_the_build_stays(self):
+        # g8: a parse gap worth nothing, not in the build: the bare start has it and every method keeps it
+        import argparse
+        t = T.Tree(SEARCH_NODES + [node(8, 'Notable', [3], unknown=True)], 1)
+        base = {1: 0, 2: 0, 3: 0, 4: 0}
+        lim = O.Limits({'groups': [{'TotalEHP': 100}]})
+        ctx = {'pool': FakePool(base, SEARCH_VALUES), 'tr': t, 'alloc': base, 'attrs': {}, 'groups': [],
+               'objective': 'sum', 'budget': 10, 'pool_limits': {'shared': 3},
+               'search_kw': {'pins': ({8}, set()), 'keystones': set(), 'limits': lim}}
+        start = ({1: 0, 2: 0, 3: 0, 8: 0}, {})
+        a = argparse.Namespace(search2_restarts=None, restarts=1, plan_step=2, plan_radius=3, plan_solutions=4,
+                               forks=2)
+        for m in ('search2', 'ilpsf'):
+            s, alloc, _ = suite.METHODS[m](ctx, start, 1, a)
+            self.assertIn(8, alloc, m)
+            self.assertTrue(8 in s.pinned and s.limits is lim, m)
+            self.assertEqual(suite.bare_problems(t, {8: 0}, s, alloc, lim), [], m)
+
+    @unittest.skipUnless(HAVE_SCIPY, 'scipy not installed')
+    def test_an_empty_keep_file_pins_nothing_and_takes_no_keystone(self):
+        # K8 behind b3: a keystone worth more than anything, in the build but not in the (empty) keep file. A search
+        # that took the empty set for "not given" would keep the build's keystones and pin K8.
+        import argparse
+        t = T.Tree(SEARCH_NODES + [node(8, 'Keystone', [3])], 1)
+        base = {1: 0, 2: 0, 3: 0, 8: 0}
+        lim = O.Limits({'groups': [{'TotalEHP': 100}]})
+        keep = K.from_dict({'keep': []}, t)
+        self.assertEqual((keep, K.keystones(keep, t)), ({}, set()))
+        ctx = {'pool': FakePool(base, {**SEARCH_VALUES, 8: 100}), 'tr': t, 'alloc': base,
+               'attrs': {}, 'groups': [], 'objective': 'sum', 'budget': 10, 'pool_limits': {'shared': 3},
+               'search_kw': {'pins': (set(keep), set()), 'keystones': K.keystones(keep, t), 'limits': lim}}
+        start = T.bare_start(t, base, {}, keep, 'x')[:2]
+        self.assertEqual(start, ({1: 0}, {}))
+        a = argparse.Namespace(search2_restarts=None, restarts=1, plan_step=2, plan_radius=3, plan_solutions=4,
+                               forks=2)
+        for m in ('search2', 'ilpsf'):
+            s, alloc, _ = suite.METHODS[m](ctx, start, 1, a)
+            self.assertEqual((s.pinned, t.blocked), (set(), {8}), m)
+            self.assertNotIn(8, alloc, m)
+            self.assertEqual(suite.bare_problems(t, keep, s, alloc, lim), [], m)
+        # what a subset test would let through: a pin or a keystone the keep file does not list, other limits
+        s.pinned = {4}
+        self.assertEqual(len(suite.bare_problems(t, keep, s, {**alloc, 8: 0},
+                                             O.Limits({'groups': [{'TotalEHP': 1}]}))), 3)
+
+
+class Nomination(unittest.TestCase):
+    def row(self, i, typ='Notable', main=('Lightning',), value=0.0, gap=False, dist=3):
+        return {'id': i, 'name': 'n%d' % i, 'type': typ, 'main': list(main), 'other': [], 'value': value, 'ehp': 0.0,
+                'unknown': False, 'extra': gap, 'dist': dist, 'pinned': False}
+
+    def test_order_and_reasons(self):
+        rows = [self.row(1), self.row(2, gap=True), self.row(3, 'Keystone', value=5.0), self.row(4, value=3.0),
+                self.row(5, main=()), self.row(6, main=('Spell',)), self.row(7, 'Normal')]
+        gained = lambda r: r['value'] > 0.05  # noqa: E731
+        got = [(r['id'], why) for r, why in mechanics.nominate(rows, gained)]
+        # a gain (4), no mechanic (5) and a small node PoB parses in full (7) are not nominated; specific first
+        self.assertEqual(got, [(2, 'gap'), (3, 'keystone'), (1, 'zero'), (6, 'zero')])
+
+    def test_parse_gaps_in_reach(self):
+        # e20 (a parse gap) hangs on c4: paths_from leaves it out; e8 is behind the keystone, which no path goes through
+        t = tr()
+        dist = {i: len(p) for i, p in t.paths_from({1: 0}, 0, 10).items()}
+        self.assertNotIn(20, dist)
+        self.assertEqual(mechanics.gap_reach(t, {1: 0}, dist, 10), {20: 4})
+        self.assertEqual(mechanics.gap_reach(t, {1: 0}, dist, 3), {})
+
+    def test_pins_missed(self):
+        t = tr()
+        rows = {4: self.row(4, value=3.0), 8: self.row(8, main=())}
+        missed = mechanics.pins_missed(t, {1, 4, 8, 3, 12, 20}, rows, {20}, {4: 2, 8: 3, 3: 1})
+        self.assertEqual([(i, r.split(':')[0].split(' ')[0]) for i, _, _, r in missed],
+                         [(3, 'not'), (4, 'PoB'), (8, 'names')])
 
 
 class Searches(unittest.TestCase):
@@ -1135,6 +1721,13 @@ class GemRules(unittest.TestCase):
         self.assertEqual(buildxml.group_gems(xml, 2), [SPARK])
         self.assertEqual(xml.count('enabled="false"'), 1)
 
+    def test_disable_group_switches_one_group_off(self):
+        xml = buildxml.disable_group(GEM_XML, 1, SPARK[0])
+        self.assertEqual(xml.count('enabled="false"') - GEM_XML.count('enabled="false"'), 1)
+        self.assertEqual(buildxml.group_gems(xml, 1), buildxml.group_gems(GEM_XML, 1))
+        with self.assertRaises(ValueError):
+            buildxml.disable_group(GEM_XML, 1, 'Comet')
+
     def test_set_gems_refuses_what_it_cannot_find(self):
         with self.assertRaises(ValueError):
             buildxml.set_gems(GEM_XML, 1, [(['Spark', 'Freeze'], 2, None)])
@@ -1196,12 +1789,6 @@ class GemRules(unittest.TestCase):
         self.assertEqual(gems.max_rel_diff(a, a), (0.0, None))
 
 
-try:
-    import scipy  # noqa: F401
-    HAVE_SCIPY = True
-except ImportError:
-    HAVE_SCIPY = False
-
 #   SEARCH_NODES with the start worth 100, so that one node is a small part of the value (as in a build)
 PLAN_VALUES = {1: 100, 4: 1, 6: 5, 7: 2}
 PLAN_BASE = {'groups': [{'TotalEHP': 100}]}
@@ -1254,6 +1841,16 @@ class PlanModel(unittest.TestCase):
         self.assertAlmostEqual(m.rows[k][1], lo + (cvec['TotalEHP'] - (least - 1)))
         # a row PoB finds kept is left alone
         self.assertEqual(plan.tighten(m, meta, [(x, cvec)]), 0)
+
+    def test_a_floor_is_a_row_of_the_plan(self):
+        lim = O.Limits.from_dict(dict(PLAN_LIMITS.as_dict(), floors={'ChaosMaximumHitTaken': 800}))
+        cvec = dict(O.con_vector(PLAN_BASE), ChaosMaximumHitTaken=900)
+        zero = {f: 0.0 for f in cvec}
+        _, meta = plan.plan_model(T.Tree(SEARCH_NODES, 1), {1: 0, 2: 0, 3: 0, 4: 0}, {}, 4, cvec, lim, {'shared': 3},
+                                  [0], set(), lambda i, md, o: (PLAN_VALUES.get(i, 0), dict(zero, ChaosMaximumHitTaken=5.0)),
+                                  lambda i: (-PLAN_VALUES.get(i, 0), dict(zero, ChaosMaximumHitTaken=-5.0)), 2, 3)
+        rows = [r for r in meta['con_rows'] if r[1] == [('ChaosMaximumHitTaken', 1)]]
+        self.assertEqual([r[2] for r in rows], [800])
 
     def test_dead_ends_are_left_out(self):
         t = T.Tree(SEARCH_NODES, 1)

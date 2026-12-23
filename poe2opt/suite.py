@@ -1,6 +1,6 @@
 """The fixed measurement suite (roadmap M): every case x start x seed in one command, one table.
 
-usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch,zero] [--seeds 1,2,3]
+usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,scratch,zero,bare] [--seeds 1,2,3]
                                [--methods search2,c2] [--edits all] [--restarts 6] [--search2-restarts N]
                                [--plan-step 10] [--plan-radius 10] [--plan-solutions 4] [--forks 3] [--workers 8]
                                [--out NAME]
@@ -9,10 +9,16 @@ usage: python poe2opt/suite.py [--suite FILE] [--cases p7,p8] [--starts build,sc
 The cases are in a JSON file, by default suite.json in the fixtures folder (local, like the fixtures themselves):
   {"cases": [{"name": "p7", "build": "<file in the fixtures folder>", "dps": "Spark,Orb of Storms",
               "objective": "orb", "ws_extra": "2:2"}, ...]}
+  and, for roadmap E0, "keep": a keep file (keep.py) and "limits": a limits file (limits.py), both in the fixtures
+  folder.
 Starts: build (the build's tree), scratch (its skeleton: start nodes, ascendancy and pinned nodes, as budget.py
---scratch grows it, with the build's paths to the pins) and zero (start nodes, ascendancy and the pins joined by
-shortest paths: tree.from_start, roadmap G). The edit budget counts from the build; constraints and pins come from the
-build.
+--scratch grows it, with the build's paths to the pins), zero (start nodes, ascendancy and the pins joined by
+shortest paths: tree.from_start, roadmap G) and bare (start nodes, ascendancy and the case's keep file joined the same
+way: tree.bare_start, roadmap E0; its attribute nodes split among the attributes as pick_split scores best). The edit
+budget counts from the build. Constraints come from the build, or from the
+case's limits file for every start; pins and the keystones allowed come from the build, or for bare from the keep
+file: exactly its nodes pinned, only its keystones allowed (an empty one pins nothing and allows none), which every
+bare run is checked against (bare_problems). c2 and seq do not take bare (their gem steps read the build's keystones).
 Every run has its own evaluation cache, so its evaluations and seconds are what it alone spends, and the seed is the
 only difference between the runs of a cell.
 Methods (METHODS; with two or more, each cell gets compare.py's verdict: same compute, enough seeds, gap beyond the
@@ -80,6 +86,9 @@ sys.path.insert(0, HERE)
 
 import compare  # noqa: E402
 import gems  # noqa: E402
+import keep as K  # noqa: E402
+import objective as O  # noqa: E402
+import uptime  # noqa: E402
 
 UNLIMITED = 10 ** 6
 # a planning step's fields kept in the result (plan.Plan.plan_log): seconds are the step's own thread's wall clock
@@ -106,7 +115,7 @@ def run_search2(ctx, start, seed, a):
     s = search2.Search2(ctx['pool'], ctx['tr'], ctx['alloc'], ctx['attrs'], ctx['groups'], ctx['objective'], 1.0,
                         ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
                         budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.search2_restarts or a.restarts,
-                        shake=shake_for(ctx['budget']), seed=seed, cache={})
+                        shake=shake_for(ctx['budget']), seed=seed, cache={}, **ctx.get('search_kw', {}))
     alloc, attrs, _ = s.run()
     return s, alloc, attrs
 
@@ -132,7 +141,7 @@ def run_ilp(ctx, start, seed, a, **kw):
                   ctx['budget'], 7, ctx['pool_limits'], log=lambda *_: None, start=start,
                   budget_from=(ctx['alloc'], ctx['attrs']), restarts=a.restarts, shake=shake_for(ctx['budget']),
                   seed=seed, cache={}, step=a.plan_step, radius=kw.pop('radius', a.plan_radius),
-                  solutions=a.plan_solutions, **kw)
+                  solutions=a.plan_solutions, **ctx.get('search_kw', {}), **kw)
     alloc, attrs, _ = s.run()
     return s, alloc, attrs
 
@@ -194,6 +203,45 @@ METHODS = {'search2': run_search2, 'c2': run_c2, 'seq': run_seq, 'ilp': run_ilp,
            'ilpfast': run_ilp_fast,
            'ilpmax': run_ilp_max, 'ilpfast4': run_ilp_fast4, 'ilpnow': run_ilp_now, 'ilpwide': run_ilp_wide,
            'ilpkw': run_ilp_kw}
+
+SPLIT_PENALTY = 2.0     # search2's penalty: a split is scored as search2 scores a tree
+
+
+def pick_split(srch, alloc, attrs, kind):
+    """The bare start's attributes (roadmap E0): every split of its attribute nodes (tree.attr_splits), evaluated at
+    once. A split that leaves no attribute short (under srch's limits) first, then the best scored as search2 scores a
+    tree (value less penalty x the start's value x the constraint violation).
+    The split steers the search, which changes one attribute node at a time: on p8's bare start (search2, seed 1),
+    0 strength nodes, one short of the requirement, gave -8%; 1 to 15 gave +2% to +9%; 20 and 25, -9% and -24%. The
+    score alone picks the first (it pays to be a little short), so meeting the requirements comes first. On the grown
+    tree the split hardly matters: it is the path there that it changes.
+    Returns (split, attrs, the start's split's score, the chosen split's score)."""
+    import tree as T
+    splits = T.attr_splits(srch.tr, alloc, attrs)
+    res = srch.evaluate([(alloc, attrs)] + [(alloc, at) for _, at in splits])
+    ref = abs(srch.value(res[0]))
+    short = {a for a, _ in O.ATTRS}
+
+    def score(r):
+        return srch.value(r) - SPLIT_PENALTY * ref * srch.limits.violation(O.con_vector(r, kind))
+    best = max(range(len(splits)), key=lambda k: (not short & set(srch.limits.broken(res[k + 1])), score(res[k + 1])))
+    return splits[best][0], splits[best][1], score(res[0]), score(res[best + 1])
+
+
+def bare_problems(tr, keep, srch, alloc, limits):
+    """What a search from the bare start got wrong, [] when nothing (roadmap E0): it pins exactly the keep file's
+    nodes (a subset test passes anything with an empty keep file), uses the case's limits file (when it has one), and
+    its tree takes no main-tree keystone the keep file does not list."""
+    out = []
+    more, less = sorted(srch.pinned - set(keep)), sorted(set(keep) - srch.pinned)
+    if more or less:
+        out.append('pins %s that the keep file does not list, misses %s' % (more, less))
+    if limits is not None and srch.limits is not limits:
+        out.append("does not use the case's limits")
+    ks = sorted(i for i in alloc if tr.nodes[i].get('type') == 'Keystone' and not tr.is_asc(i) and i not in keep)
+    if ks:
+        out.append('takes keystones the keep file does not list: %s' % ks)
+    return out
 
 
 def gem_edits(info, changes):
@@ -309,14 +357,20 @@ def main():
         want = a.cases.split(',')
         cases = [c for c in cases if c['name'] in want]
     starts, seeds, methods = a.starts.split(','), [int(x) for x in a.seeds.split(',')], a.methods.split(',')
-    unknown = [m for m in methods if m not in METHODS] + [s for s in starts if s not in ('build', 'scratch', 'zero')]
+    unknown = [m for m in methods if m not in METHODS] + [s for s in starts
+                                                          if s not in ('build', 'scratch', 'zero', 'bare')]
     if unknown:
         raise SystemExit('unknown: %s' % ', '.join(unknown))
+    if 'bare' in starts and {'c2', 'seq'} & set(methods):
+        raise SystemExit('c2 and seq do not take the bare start')
+    missing = [c['name'] for c in cases if 'bare' in starts and not c.get('keep')]
+    if missing:
+        raise SystemExit('the bare start needs a keep file ("keep" in the case): %s' % ', '.join(missing))
     budget = UNLIMITED if a.edits == 'all' else int(a.edits)
 
     before = luajit_count()
     t0 = time.time()
-    runs, best, kept = [], {}, {}
+    runs, best, kept, bare_splits = [], {}, {}, {}
     for case in cases:
         path = os.path.join(cfg['fixtures'], case['build'])
         xml = buildxml.load(path)
@@ -333,8 +387,19 @@ def main():
                 pool_limits['shared' if k == '0' else 'ws%s' % k] += int(n)
             ctx = {'pool': pool, 'tr': tr, 'alloc': st['alloc'], 'attrs': st['attrs'], 'groups': groups,
                    'objective': case.get('objective', 'orb'), 'budget': budget, 'pool_limits': pool_limits}
+            case_limits = None
+            if case.get('limits'):
+                case_limits = O.Limits.load(os.path.join(cfg['fixtures'], case['limits']), ctx['objective'])
+                ctx['search_kw'] = {'limits': case_limits}
+            model = None
+            if case.get('model'):
+                model = uptime.Model.load(os.path.join(cfg['fixtures'], case['model']), groups, summ)
+                ctx['search_kw'] = dict(ctx.get('search_kw', {}), model=model)
+                print('%s: conditions from %s' % (case['name'], case['model']), flush=True)
+            print('%s: limits %s' % (case['name'], 'from ' + case['limits'] if case_limits else 'relative to the build'),
+                  flush=True)
             ref = Search(pool, tr, st['alloc'], st['attrs'], groups, ctx['objective'], 1.0, budget, 7, pool_limits,
-                         log=lambda *_: None)
+                         log=lambda *_: None, limits=case_limits, model=model)
             ctx['ref'] = ref
             sk = skeleton(tr, st['alloc'], st['attrs'], ref.pinned)
             zero = None
@@ -345,17 +410,43 @@ def main():
                 zero = (za, zat)
                 print('%s: zero start %d nodes, skeleton %d, build %d' % (case['name'], len(za), len(sk[0]),
                                                                       len(st['alloc'])), flush=True)
+            bare, bare_ctx = None, ctx
+            if 'bare' in starts:
+                keep = K.load(os.path.join(cfg['fixtures'], case['keep']), tr)
+                ba, bat, left = T.bare_start(tr, st['alloc'], st['attrs'], keep, ref.travel_attr)
+                if left:
+                    raise SystemExit('%s: kept nodes the bare start cannot join: %s' % (case['name'], left))
+                split, bat, before_score, best_score = pick_split(ref, ba, bat, ctx['objective'])
+                bare_splits[case['name']] = split
+                print('%s: bare start attributes %d/%d/%d (str/dex/int), score %.0f -> %.0f' % (
+                    case['name'], split[0], split[1], split[2], before_score, best_score), flush=True)
+                bare = (ba, bat)
+                bare_ctx = dict(ctx, search_kw=dict(ctx.get('search_kw', {}), pins=(set(keep), set()),
+                                                    keystones=K.keystones(keep, tr)))
+                print('%s: bare start %d nodes (%d kept), build %d' % (case['name'], len(ba), len(keep),
+                                                                       len(st['alloc'])), flush=True)
             for start in starts:
                 for m in methods:
                     for seed in seeds:
                         t = time.time()
-                        s, alloc, attrs = METHODS[m](ctx, {'scratch': sk, 'zero': zero}.get(start), seed, a)
+                        s, alloc, attrs = METHODS[m](bare_ctx if start == 'bare' else ctx,
+                                                     {'scratch': sk, 'zero': zero, 'bare': bare}.get(start), seed, a)
+                        bad = bare_problems(tr, keep, s, alloc, case_limits) if start == 'bare' else []
+                        if bad:
+                            raise SystemExit('%s %s from bare: %s' % (case['name'], m, '; '.join(bad)))
                         final = s.evaluate([(alloc, attrs)])[0]
                         r = {'task': '%s/%s' % (case['name'], start), 'algo': m, 'seed': seed,
                              'final': s.value(final), 'build_value': s.base_value, 'evals': s.evals,
                              'seconds': round(time.time() - t, 1), 'edits': s.edits(alloc, attrs),
-                             'allowed': not s.limits.broken(final),
+                             'allowed': not s.limits.broken(final), 'broken': s.limits.broken(final),
                              'lint_errors': len([f for f in L.structural(tr, alloc, attrs) if f[0] == L.ERROR])}
+                        if final.get('extra'):
+                            r['floors'] = final['extra']
+                        if model:
+                            cy = O.cycle(final) if ctx['objective'] == 'orb' else None
+                            r['shares'], r['off'] = uptime.shares(final, cy), uptime.check(final, cy)
+                            if uptime.upkeep(final):
+                                r['upkeep'] = uptime.upkeep(final)
                         if 'solver' in s.timing:
                             r['solver_seconds'] = round(s.timing['solver'], 1)
                         if hasattr(s, 'plan_log'):
@@ -381,7 +472,7 @@ def main():
                         if r['allowed'] and (key not in best or r['final'] > best[key]['final']):
                             best[key] = r
                             kept[key] = (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits,
-                                         s.limits, gem_changes, ctx.get('gem_info'))
+                                         s.limits, gem_changes, ctx.get('gem_info'), s.ask)
                         print('%-12s %-8s seed %d: %+.2f%%, %d evals, %.1fs%s%s' % (
                             r['task'], m, seed, 100.0 * (r['final'] / r['build_value'] - 1), r['evals'],
                             r['seconds'], ' (solver %.1fs)' % r['solver_seconds'] if 'solver_seconds' in r else '',
@@ -393,7 +484,7 @@ def main():
 
     checks = []
     for key, (case, path, xml, spec, alloc, attrs, final, groups, tr, pool_limits, limits, gem_changes,
-              gem_info) in kept.items():
+              gem_info, ask) in kept.items():
         out = os.path.join(cfg['work'], '%s_%s_%s_%s.xml' % (a.out, case['name'], key[0].split('/')[1], key[1]))
         new = buildxml.write_spec(xml, spec, alloc, attrs, title='poe2opt %s %s' % key)
         if gem_changes:
@@ -401,7 +492,7 @@ def main():
                                     gem_edits(gem_info, gem_changes))
         buildxml.save(out, new)
         errs, rel, reload = check_file(cfg, tr, out, path, pool_limits, groups, final, log_name='suite_check.log',
-                                       full=True)
+                                       full=True, ask=ask)
         if gem_changes is not None:
             # gems changed: every field must match, and the constraints must hold on what PoB reloads
             rel = max(rel, gems.max_rel_diff(final, reload)[0])
@@ -414,6 +505,12 @@ def main():
            'edits': a.edits, 'restarts': a.restarts, 'workers': a.workers,
            'timing': {'before': before, 'after': after, 'valid': before == 0 and after == 0},
            'search_seconds': round(search_seconds, 1), 'checks': checks, 'runs': runs}
+    case_files = {c['name']: {k: c[k] for k in ('keep', 'limits', 'model') if c.get(k)} for c in cases
+                  if c.get('keep') or c.get('limits') or c.get('model')}
+    if case_files:
+        doc['case_files'] = case_files
+    if bare_splits:
+        doc['bare_splits'] = bare_splits
     with open(os.path.join(cfg['work'], a.out + '.json'), 'w', encoding='utf-8') as f:
         json.dump(doc, f, ensure_ascii=False, indent=1)
     text = table(doc)

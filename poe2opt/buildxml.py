@@ -146,6 +146,16 @@ def set_skill_sets(xml, skill_set_id, first_gem_sets):
     return xml[:a] + body + xml[b:], found
 
 
+def disable_group(xml, skill_set_id, name):
+    """xml with the socket group whose first gem is `name` switched off in SkillSet skill_set_id: the first enabled one."""
+    a, b = skill_set_body(xml, skill_set_id)
+    for m in re.finditer(r'(<Skill\b[^>]*>)(.*?)</Skill>', xml[a:b], re.S):
+        first = re.search(r'\bnameSpec="([^"]+)"', m.group(2))
+        if first and _text(first.group(1)) == name and _attr(m.group(1), 'enabled') != 'false':
+            return xml[:a + m.start(1)] + _set_attr(m.group(1), 'enabled', 'false') + xml[a + m.end(1):]
+    raise ValueError('no enabled socket group of %s' % name)
+
+
 XML_ENT = {'&apos;': "'", '&quot;': '"'}
 
 
@@ -218,8 +228,16 @@ def set_gems(xml, skill_set_id, changes):
     return xml[:a] + body + xml[b:]
 
 
+def ticked(xml):
+    """The names of the Config inputs that are on (check boxes) in the active config set, sorted."""
+    m = re.search(r'<Config\b[^>]*?\bactiveConfigSet="(\d+)"', xml)
+    body = re.search(r'<ConfigSet\b[^>]*\bid="%s"[^>]*>(.*?)</ConfigSet>' % (m.group(1) if m else '1'), xml, re.S)
+    on = [i for i in re.findall(r'<Input\b[^>]*>', body.group(1) if body else '') if 'boolean="true"' in i]
+    return sorted(re.search(r'\bname="([^"]*)"', i).group(1) for i in on)
+
+
 def set_config(xml, settings):
-    """xml with boolean Config inputs set in the active config set: settings {input name: True/False}."""
+    """xml with Config inputs set in the active config set: settings {input name: True/False, or a number}."""
     m = re.search(r'<Config\b[^>]*?\bactiveConfigSet="(\d+)"', xml)
     sid = m.group(1) if m else '1'
     cm = re.search(r'(<ConfigSet\b[^>]*\bid="%s"[^>]*>)(.*?)(</ConfigSet>)' % sid, xml, re.S)
@@ -229,5 +247,6 @@ def set_config(xml, settings):
     for name, on in settings.items():
         body = re.sub(r'\s*<Input\b[^>]*\bname="%s"[^>]*/>' % re.escape(name), '', body)
         if on:
-            body = '\n\t\t\t<Input boolean="true" name="%s"/>' % name + body
+            kind = 'boolean="true"' if on is True else 'number="%g"' % on
+            body = '\n\t\t\t<Input %s name="%s"/>' % (kind, name) + body
     return xml[:cm.start(2)] + body + xml[cm.end(2):]

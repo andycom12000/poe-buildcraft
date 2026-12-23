@@ -47,11 +47,11 @@ class Alternate:
         self.final_cache = {}
         ref = ctx['ref']
         self.limits, self.base, self.base_value = ref.limits, ref.base, ref.base_value
-        self.pins = (ref.pinned, ref.zero)
+        self.pins, self.uptime, self.ask = (ref.pinned, ref.zero), ref.uptime, ref.ask
         if 'gem_info' not in ctx:
             ctx['gem_info'] = ctx['pool'].workers[0].call('gems', groups=ctx['groups'])
         g0 = G.GemSearch(ctx['pool'], ctx['gem_info'], ctx['groups'], ctx['objective'], limits=self.limits,
-                         log=lambda *_: None, **self.gem_opts)
+                         log=lambda *_: None, model=self.uptime, **self.gem_opts)
         self.gem_pins = g0.pinned
         self.orig = g0.orig
         self.evals = g0.evals
@@ -73,7 +73,7 @@ class Alternate:
             keys.append(k)
             if k not in self.final_cache:
                 add, remove = T.diff(c['alloc'], c['attrs'], alloc, attrs)
-                cmd = {'add': add, 'remove': remove, 'groups': c['groups'], 'ehp': True}
+                cmd = {'add': add, 'remove': remove, 'groups': c['groups'], 'ehp': True, **self.ask}
                 if self.gem_changes:
                     cmd['gems'] = self.gem_changes
                 todo.append((k, ('eval', cmd)))
@@ -99,7 +99,7 @@ class Alternate:
                             7, c['pool_limits'], log=lambda *_: None, start=tree,
                             budget_from=(c['alloc'], c['attrs']), restarts=self.restarts, shake=self.shake,
                             seed=self.seed if n == 0 else self.seed * 1000 + n, cache=self.caches.setdefault(key, {}),
-                            gems=ch, limits=self.limits, pins=self.pins)
+                            gems=ch, limits=self.limits, pins=self.pins, model=self.uptime)
         alloc, attrs, _ = s.run()
         self.evals += s.evals
         self.last = s
@@ -114,7 +114,8 @@ class Alternate:
         c = self.ctx
         add, remove = T.diff(c['alloc'], c['attrs'], tree[0], tree[1])
         gs = G.GemSearch(c['pool'], c['gem_info'], c['groups'], c['objective'], limits=self.limits,
-                         tree=(add, remove), start=gems, pinned=self.gem_pins, log=lambda *_: None, **self.gem_opts)
+                         tree=(add, remove), start=gems, pinned=self.gem_pins, log=lambda *_: None,
+                         model=self.uptime, **self.gem_opts)
         state, _ = gs.run()
         state = G.normalize(self.orig, state)
         self.evals += gs.evals
@@ -217,7 +218,7 @@ def main():
         found, _ = L.lint_file(w, tr, file, path, limits=pool_limits)
         reload = w.call('reload', path=file.replace('\\', '/'), groups=groups)
     diff, field = G.max_rel_diff(final, reload)
-    broken = alt.limits.broken(reload)
+    broken = alt.limits.broken(final)   # the reload has no floors or scenes; diff says whether it is the same
     errs = [f for f in found if f[0] == L.ERROR]
     value = alt.value(final)
     changed = G.group_changes(alt.orig, alt.gem_state)

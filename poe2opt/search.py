@@ -20,10 +20,12 @@ class Search:
     required with a start (pass start itself when the budget counts from there; the usual case is the build's tree).
     gems: support gem changes ([[group, slot, key], ...], gems.py) put into every evaluation; a cache must then hold
     evaluations with those gems only. limits and pins ((pinned, zero) of another Search): instead of computing them
-    from the base, as when the gems changed but the constraints and pins must stay the build's (alternate.py)."""
+    from the base, as when the gems changed but the constraints and pins must stay the build's (alternate.py).
+    model: an uptime.Model, for an objective averaged over the enemy's conditions; a cache holds evaluations asked
+    with the same limits file and model only."""
     def __init__(self, pool, tr, base_alloc, base_attrs, groups, kind, ehp_factor, max_edits, path_len,
                  pool_limits, log=print, start=None, budget_from=None, keystones=False, cache=None, gems=None,
-                 limits=None, pins=None):
+                 limits=None, pins=None, model=None):
         if start is not None and budget_from is None:
             raise ValueError('a search with a start needs budget_from: the build\'s tree, so the edits count from the '
                              'build, or start itself')
@@ -37,6 +39,8 @@ class Search:
         self.cache = {} if cache is None else cache     # may be shared by searches of the same build and base
         self.evals = 0
         self.gems = [list(c) for c in gems] if gems else None
+        self.uptime = model         # uptime.Model, or None: the conditions as the build's config has them
+        self.ask = O.request(limits, model)
         self.timing = {}            # seconds by phase; 'pob' is time spent waiting for evaluations
         self.base = self.evaluate([(self.base_alloc, self.base_attrs)])[0]
         self.limits = limits if limits is not None else O.Limits(self.base, ehp_factor, kind=kind)
@@ -79,7 +83,7 @@ class Search:
     def command(self, alloc, attrs):
         """The worker's eval command for a tree."""
         add, remove = T.diff(self.base_alloc, self.base_attrs, alloc, attrs)
-        cmd = {'add': add, 'remove': remove, 'groups': self.groups, 'ehp': True}
+        cmd = {'add': add, 'remove': remove, 'groups': self.groups, 'ehp': True, **self.ask}
         if self.gems:
             cmd['gems'] = self.gems
         return 'eval', cmd

@@ -7,6 +7,8 @@ usage: python poe2opt/fidelity.py BUILD.xml --dps "Spark,Orb of Storms" [--n 40]
    largest differences.
 2. accel: PoB's accelerate flags against the plain fast calculation, per kind of change (shared / weapon set I /
    weapon set II, add / remove) and per call order (first call of a new calculator, or after other calls).
+3. scenes (only with --model FILE, an uptime model): the config changes the worker makes for a calculation, against
+   build files that have those Config inputs set, loaded by PoB and calculated the way the GUI does.
 """
 import argparse
 import json
@@ -187,6 +189,48 @@ def accel_check(path, names, per_kind, seed):
     return out
 
 
+def scene_check(build, names, model):
+    """[(config, largest relative difference, its field)] of an uptime model's calculations on a build."""
+    import gems
+    import uptime
+    cfg = E.load_config()
+    xml = buildxml.load(build)
+    tmp = os.path.join(cfg['work'], 'fid_scene_%d.xml' % os.getpid())
+    out = []
+    with E.Pool(build, 2, cfg) as pool:
+        groups = dps_groups(pool.summary, names)
+        ask = uptime.Model.load(model, groups, pool.summary).request()
+        kept = ask.get('model', {}).get('upkeep', [])
+        ask['upkeep'] = [dict(u, always=True) for u in ask.get('upkeep', [])]
+        cmd = dict(add=[], remove=[], groups=groups, ehp=True)
+        plain = pool.workers[0].call('eval', **cmd)
+        got = pool.workers[0].call('eval', **cmd, **ask)
+        again = pool.workers[0].call('eval', **cmd)     # the build's own config is back afterwards
+        out.append(('the build before and after', ) + gems.max_rel_diff(plain, again))
+        for name, extra, res in [('reference', {}, got)] + [(repr(s), s, r) for s, r in
+                                                            zip(ask['scenes'], got['scenes'])]:
+            buildxml.save(tmp, buildxml.set_config(xml, {**ask['config'], **extra}))
+            full = pool.workers[1].call('reload', path=tmp.replace('\\', '/'), groups=groups)
+            out.append((name,) + gems.max_rel_diff(res, full))
+        for u in kept:
+            if u.get('curse'):
+                off = buildxml.disable_group(xml, buildxml.active(xml, 'Skills', 'activeSkillSet') or 1, u['name'])
+                buildxml.save(tmp, buildxml.set_config(off, ask['config']))
+                full = pool.workers[1].call('reload', path=tmp.replace('\\', '/'), groups=groups)
+                out.append(('without ' + u['name'],) + gems.max_rel_diff(got['without'], full))
+        buildxml.save(tmp, buildxml.set_config(xml, ask['config']))
+        full = pool.workers[1].call('reload', path=tmp.replace('\\', '/'), groups=groups, ailments=ask['ailments'],
+                                    upkeep=ask['upkeep'])
+        for k in ('ailments', 'upkeep'):
+            if got.get(k):
+                same_fields = all(set(x) == set(y) for x, y in zip(got[k], full[k])) and len(got[k]) == len(full[k])
+                out.append(('%s (%s)' % (k, ', '.join(sorted(set().union(*got[k])))),)
+                           + (gems.max_rel_diff({'groups': got[k]}, {'groups': full[k]}) if same_fields
+                              else (float('inf'), 'fields')))
+    os.remove(tmp)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('build')
@@ -197,9 +241,14 @@ def main():
     ap.add_argument('--out')
     ap.add_argument('--skip', default='', help='reload,accel')
     ap.add_argument('--calc', default='plain', help='worker calc levels for the reload check, e.g. plain,cached,req')
+    ap.add_argument('--model', default=None, help='an uptime model file: check its scenes too')
     a = ap.parse_args()
     names = [x.strip() for x in a.dps.split(',')]
     res = {}
+    if a.model:
+        res['scenes'] = scene_check(a.build, names, a.model)
+        for name, diff, field in res['scenes']:
+            print('scene %-90s max %.6f%% %s' % (name, 100 * diff, field or ''))
     if 'reload' not in a.skip:
         res['reload'] = reload_check(a.build, names, a.n, a.seed, calcs=tuple(a.calc.split(',')))
         rows = res['reload']['rows']
