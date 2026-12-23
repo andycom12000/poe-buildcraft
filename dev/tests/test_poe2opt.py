@@ -723,6 +723,13 @@ class ConfigInputs(unittest.TestCase):
         self.assertEqual(uptime.unmodelled(on, uptime.CONFIG), ['conditionInfusionConsumedRecently'])
 
 
+try:
+    import scipy  # noqa: F401
+    HAVE_SCIPY = True
+except ImportError:
+    HAVE_SCIPY = False
+
+
 class FakePool:
     """Evaluates a tree as the sum of its nodes' values, the way the worker would answer (differences from the base);
     TotalEHP is 100 plus the nodes' ehp."""
@@ -975,6 +982,7 @@ class SuiteSearchArgs(unittest.TestCase):
         _, alloc, _ = suite.run_search2(dict(ctx, search_kw={'pins': ({4}, set())}), None, 1, a)
         self.assertEqual(sorted(alloc), [1, 2, 3, 4])
 
+    @unittest.skipUnless(HAVE_SCIPY, 'scipy not installed')
     def test_a_kept_node_outside_the_build_stays(self):
         # g8: a parse gap worth nothing, not in the build: the bare start has it and every method keeps it
         import argparse
@@ -993,6 +1001,7 @@ class SuiteSearchArgs(unittest.TestCase):
             self.assertTrue(8 in s.pinned and s.limits is lim, m)
             self.assertEqual(suite.bare_problems(t, {8: 0}, s, alloc, lim), [], m)
 
+    @unittest.skipUnless(HAVE_SCIPY, 'scipy not installed')
     def test_an_empty_keep_file_pins_nothing_and_takes_no_keystone(self):
         # K8 behind b3: a keystone worth more than anything, in the build but not in the (empty) keep file. A search
         # that took the empty set for "not given" would keep the build's keystones and pin K8.
@@ -1779,12 +1788,6 @@ class GemRules(unittest.TestCase):
         self.assertEqual(f, 'X')
         self.assertEqual(gems.max_rel_diff(a, a), (0.0, None))
 
-
-try:
-    import scipy  # noqa: F401
-    HAVE_SCIPY = True
-except ImportError:
-    HAVE_SCIPY = False
 
 #   SEARCH_NODES with the start worth 100, so that one node is a small part of the value (as in a build)
 PLAN_VALUES = {1: 100, 4: 1, 6: 5, 7: 2}
