@@ -51,8 +51,9 @@ seeds; with two or more cells, compare.py's means over all of them too):
   ilpwide   ilpnow that shakes --shakes trees wherever ilpnow shakes one, in --kick-threads threads, and keeps the
             best (search2 shakes). Meant for --restarts 6: whole-set mean no worse than ilpst's with 3 restarts on p6,
             p7 and p8 (seeds 1-3 and 4-6) and on p8b, in 0.3 to 0.4 of the seconds
-  ilpkw     ilpwide without the strip lines: restarts take turns, a change of route and a shake. A strip line took
-            four times as long as a shaken restart for the same gain (p6 and p8); meant for more --restarts
+  ilpkw     ilpwide without the strip lines: restarts take turns, a change of route and a shake. With --restarts 8 it
+            took 0.6 to 0.8 of the seconds of ilpwide with 6, but did not hold up: whole-set mean 18.82 on seeds 1-3
+            and 18.48 on seeds 4-6, against ilpst's 18.53; weaker from zero on p6 and p7, where strip lines gain
   ilpmax    ilpfast and every other speed-up: the newer HiGHS of highspy and the model without travel nodes
             nothing further out needs (plan.reach_prune), both the same best value but maybe another plan within
             the gap; the root node's plan when PoB takes it (Plan early); in a round, no plan that gains the same
