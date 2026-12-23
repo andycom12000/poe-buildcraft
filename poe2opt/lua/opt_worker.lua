@@ -9,7 +9,7 @@
 -- Commands (field "cmd")
 --   load   {path}                         load a single-loadout build file; answers the build summary
 --   tree   {}                             every passive node: id, type, name, stats, links, flags
---   eval   {add, remove, gems, groups, ehp, accel, extra, config, scenes, ailments}
+--   eval   {add, remove, gems, groups, ehp, accel, extra, config, scenes, ailments, upkeep}
 --          add     [[id, mode, attr], ...]  mode 0 shared, 1/2/3 weapon set; attr "Strength"/"Dexterity"/
 --                                         "Intelligence" for an attribute node, or null
 --          remove  [id, ...]               allocated nodes to drop (a node whose mode or attribute changes is in
@@ -27,6 +27,9 @@
 --                  answered as `scenes` [{groups}, ...] (uptime.py: the enemy not shocked, frozen, ...)
 --          ailments [socket group index, ...] what each skill inflicts and how often it hits, under `config`,
 --                  answered as `ailments` in the same order (uptime.py)
+--          upkeep  [{group, curse, always}, ...] how long each of these skills lasts and what casting it takes, under
+--                  `config`, answered as `upkeep` in the same order; when a curse ends before its cooldown does (or
+--                  with always), the groups once more with that socket group off, answered as `without` {groups}
 --          model   answered as it came: what the objective needs to weigh the scenes (uptime.py)
 --   gems   {groups}                       the socket groups and their gems; for the groups asked, every support
 --                                         PoB lets support one of their active skills, with its stats no stat map knows
@@ -383,6 +386,15 @@ local function ailmentInfo(out)
 	return r
 end
 
+-- What keeping a skill up takes, from the output of its own calculation: CastRate is before the cooldown's limit.
+local UPKEEP_FIELDS = { "Duration", "Cooldown", "CastRate", "ManaCost", "LifeCost" }
+
+local function upkeepInfo(out)
+	local r = { }
+	for _, k in ipairs(UPKEEP_FIELDS) do r[k] = limited(out[k]) end
+	return r
+end
+
 local function merged(a, b)
 	local r = { }
 	for k, v in pairs(a or { }) do r[k] = v end
@@ -392,12 +404,12 @@ end
 
 local function evaluate(cmd)
 	local spec = build.spec
-	for _, k in ipairs({ "extra", "config", "scenes", "ailments", "model" }) do
+	for _, k in ipairs({ "extra", "config", "scenes", "ailments", "upkeep", "model" }) do
 		if cmd[k] == json.null then cmd[k] = nil end
 	end
 	local accel = cmd.accel ~= json.null and cmd.accel or nil
-	assert(not accel or not (cmd.extra or cmd.config or cmd.scenes or cmd.ailments),
-		"eval: extra, config, scenes and ailments need a calculation without accel")
+	assert(not accel or not (cmd.extra or cmd.config or cmd.scenes or cmd.ailments or cmd.upkeep),
+		"eval: extra, config, scenes, ailments and upkeep need a calculation without accel")
 	if cmd.reset then
 		-- A new calculator: forgets the environment that accelerated calls reuse
 		calcFunc = build.calcsTab.calcs.getMiscCalculator(build)
@@ -427,7 +439,12 @@ local function evaluate(cmd)
 	local res = { groups = { } }
 	local gemUndo = { }
 	local level = cmd.calc ~= json.null and cmd.calc or nil
-	local seen = { }    -- socket group -> its output under cmd.config
+	local seen, kept = { }, { }     -- socket group -> what `ailments` and `upkeep` answer for it under cmd.config
+	local function see(g, out)
+		if cmd.ailments then seen[g] = ailmentInfo(out) end
+		if cmd.upkeep then kept[g] = upkeepInfo(out) end
+	end
+	local off       -- the socket group switched off for `without`
 	local ok, err = pcall(function()
 		applyGems(cmd.gems ~= json.null and cmd.gems or nil, gemUndo)
 		withConfig(cmd.config, function()
@@ -446,7 +463,7 @@ local function evaluate(cmd)
 				local out, env = calcEnv(override, skipEHP, level)
 				res.groups[i] = pick(out)
 				skillInfo(env, res.groups[i])
-				if cmd.ailments then seen[g] = ailmentInfo(out) end
+				see(g, out)
 				if i == 1 and cmd.extra then
 					res.extra = { }
 					for _, k in ipairs(cmd.extra) do res.extra[k] = limited(out[k]) end
@@ -456,10 +473,31 @@ local function evaluate(cmd)
 		for i, g in ipairs(cmd.ailments or { }) do
 			res.ailments = res.ailments or { }
 			if not seen[g] then
-				seen[g] = ailmentInfo((calcEnv({ addNodes = addNodes, removeNodes = removeNodes, mainSocketGroup = g },
-					true, level)))
+				see(g, (calcEnv({ addNodes = addNodes, removeNodes = removeNodes, mainSocketGroup = g }, true, level)))
 			end
 			res.ailments[i] = seen[g]
+		end
+		for i, u in ipairs(cmd.upkeep or { }) do
+			res.upkeep = res.upkeep or { }
+			if not kept[u.group] then
+				see(u.group, (calcEnv({ addNodes = addNodes, removeNodes = removeNodes, mainSocketGroup = u.group },
+					true, level)))
+			end
+			local k = kept[u.group]
+			res.upkeep[i] = k
+			if u.curse and (u.always == true or (k.Duration or 0) < (k.Cooldown or 0)) then
+				assert(not off, "upkeep: only one curse")
+				off = build.skillsTab.socketGroupList[u.group]
+				off.enabled = false
+				res.without = { groups = { } }
+				for j, g in ipairs(groups) do
+					local out, env = calcEnv({ addNodes = addNodes, removeNodes = removeNodes, mainSocketGroup = g },
+						true, level)
+					res.without.groups[j] = pick(out)
+					skillInfo(env, res.without.groups[j])
+				end
+				off.enabled = true
+			end
 		end
 		end)
 		for k, scene in ipairs(cmd.scenes or { }) do
@@ -477,6 +515,7 @@ local function evaluate(cmd)
 		end
 		res.model = cmd.model
 	end)
+	if off then off.enabled = true end
 	undoGems(gemUndo)
 	for i = #restore, 1, -1 do
 		restore[i][1].allocMode = restore[i][2]

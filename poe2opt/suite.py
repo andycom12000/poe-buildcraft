@@ -444,6 +444,8 @@ def main():
                         if model:
                             cy = O.cycle(final) if ctx['objective'] == 'orb' else None
                             r['shares'], r['off'] = uptime.shares(final, cy), uptime.check(final, cy)
+                            if uptime.upkeep(final):
+                                r['upkeep'] = uptime.upkeep(final)
                         if 'solver' in s.timing:
                             r['solver_seconds'] = round(s.timing['solver'], 1)
                         if hasattr(s, 'plan_log'):

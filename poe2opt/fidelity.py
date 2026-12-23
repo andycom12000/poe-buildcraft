@@ -195,11 +195,13 @@ def scene_check(build, names, model):
     import uptime
     cfg = E.load_config()
     xml = buildxml.load(build)
-    tmp = os.path.join(cfg['work'], 'fid_scene.xml')
+    tmp = os.path.join(cfg['work'], 'fid_scene_%d.xml' % os.getpid())
     out = []
     with E.Pool(build, 2, cfg) as pool:
         groups = dps_groups(pool.summary, names)
         ask = uptime.Model.load(model, groups, pool.summary).request()
+        kept = ask.get('model', {}).get('upkeep', [])
+        ask['upkeep'] = [dict(u, always=True) for u in ask.get('upkeep', [])]
         cmd = dict(add=[], remove=[], groups=groups, ehp=True)
         plain = pool.workers[0].call('eval', **cmd)
         got = pool.workers[0].call('eval', **cmd, **ask)
@@ -210,6 +212,17 @@ def scene_check(build, names, model):
             buildxml.save(tmp, buildxml.set_config(xml, {**ask['config'], **extra}))
             full = pool.workers[1].call('reload', path=tmp.replace('\\', '/'), groups=groups)
             out.append((name,) + gems.max_rel_diff(res, full))
+        for u in kept:
+            if u.get('curse'):
+                off = buildxml.disable_group(xml, buildxml.active(xml, 'Skills', 'activeSkillSet') or 1, u['name'])
+                buildxml.save(tmp, buildxml.set_config(off, ask['config']))
+                full = pool.workers[1].call('reload', path=tmp.replace('\\', '/'), groups=groups)
+                out.append(('without ' + u['name'],) + gems.max_rel_diff(got['without'], full))
+        if kept:
+            buildxml.save(tmp, buildxml.set_config(xml, ask['config']))
+            full = pool.workers[1].call('reload', path=tmp.replace('\\', '/'), groups=[u['group'] for u in kept])
+            out.append(('upkeep: ' + ', '.join(u['name'] for u in kept),)
+                       + gems.max_rel_diff({'groups': got['upkeep']}, full))
     os.remove(tmp)
     return out
 

@@ -23,7 +23,17 @@ States
           has one check box for this and for "during a flask's effect" (3 seconds a use); no passive has the second
           kind for a mana flask.
   spells  "for each different Spell you've Cast in the last eight seconds" counts the model's skills: each is taken to
-          be cast at least that often. The time to cast those that are not DPS skills is not taken off anywhere.
+          be cast at least that often.
+Upkeep (the model file's `upkeep`): the skills that are not in the cycle but that the numbers above take as there, such
+as a curse or Firestorm. Each is cast again when it has run out and its cooldown is over, every max(duration, cooldown):
+  time    the casts take their time from the cycle, so its damage, its hits and what it spends shrink by that share.
+  cost    their mana and life count in the net of both (objective.net).
+  curse   one that ends before its cooldown does is gone for the rest: the objective is averaged with what PoB gives
+          without it. While it lasts long enough, its duration only decides how often it is cast.
+  Mana Tempest  costs 1% of maximum mana a second, and 30% of the mana and life spent inside it are added to that for as
+          long as it stands (the gem's text; players report the same), so it is left and cast again: it stands for the
+          model's `storm` seconds, and its effects linger for 2 more. PoB counts neither its cost nor the lingering.
+Without `upkeep` nothing is taken off for casting other skills.
 What a second gives and costs (mana, life: objective.net) is averaged over the same states, so a node that regenerates
 mana "if you have Shocked an Enemy Recently" counts for the time that holds. The other limits read the first state.
 The objective: the shock states' values (each a full PoB calculation) averaged by time, times 1 + frozen share x what
@@ -34,7 +44,8 @@ A model file:
   {"skills": {"Spark": 1, "Orb of Storms": 1, "Firestorm": 0.25}, "config": {...}}
   skills  the skills that hit the enemy, and for each what share of the hits PoB counts really lands on it: 1 for the
           DPS skills, as in PoB's DPS; less for one that rains over an area. The DPS skills hit only during their part
-          of the cycle (objective.cycle); the others all the time. No time is taken off for casting them.
+          of the cycle (objective.cycle); the others all the time.
+  upkeep  {"Elemental Weakness": {"curse": true}, "Firestorm": {}, "Mana Tempest": {"storm": 2}}: see above.
   config  config inputs that hold in every scene (CONFIG when left out); false for one the build's config has on and
           its skills cannot keep up. Those of the shock and freeze states cannot be set here.
 """
@@ -46,6 +57,9 @@ FREEZE_SECONDS = 4.0        # PoB gameConstants FreezeDuration
 FREEZE_PENALTY = 5.0        # FreezeThresholdModifier: +500% threshold per freeze ...
 FREEZE_PENALTY_SECONDS = 14.0       # ... for FreezeModifierDuration
 SHOCK_SECONDS = 8.0         # BaseShockDuration, for a skill PoB gives no duration
+STORM_MANA = 0.01           # Mana Tempest: this share of maximum mana a second ...
+STORM_GROWTH = 0.3          # ... plus this share of the mana and life spent inside it, for as long as it stands
+STORM_LINGER = 2.0          # seconds its effects stay after it ends
 
 SHOCKED, SHOCKED_RECENTLY = 'conditionEnemyShocked', 'conditionShockedEnemyRecently'
 FROZEN, FROZEN_RECENTLY = 'conditionEnemyFrozen', 'conditionFrozenEnemyRecently'
@@ -61,9 +75,9 @@ class Model:
     """A model file on one build: which socket groups its skills are, and what an evaluation must be asked."""
     def __init__(self, d, groups, names):
         """groups: the DPS groups' socket group indexes, main skill first; names: {socket group index: skill name}."""
-        bad = sorted(k for k in d if not k.startswith('_') and k not in ('skills', 'config'))
+        bad = sorted(k for k in d if not k.startswith('_') and k not in ('skills', 'config', 'upkeep'))
         if bad or not d.get('skills'):
-            raise ValueError('uptime: a model needs skills, and may have config; unknown: %s' % bad)
+            raise ValueError('uptime: a model needs skills, and may have config and upkeep; unknown: %s' % bad)
         self.skills = {k: float(v) for k, v in d['skills'].items()}
         self.config = dict(d.get('config', CONFIG))
         clash = sorted(set(self.config) & set(FRESH))
@@ -85,6 +99,16 @@ class Model:
                 raise ValueError('uptime: the build has no skill %s' % name)
             self.groups.append(at[0])
             self.share.append(share)
+        self.upkeep = []            # {'name', 'group', and 'curse': True or 'storm': seconds}
+        for name, how in d.get('upkeep', {}).items():
+            at = [g for g, n in names.items() if n == name]
+            if not at or at[0] in groups:
+                raise ValueError('uptime: upkeep is for the build\'s other skills, not %s' % name)
+            if set(how) - {'curse', 'storm'} or len(how) > 1 or how.get('storm', 1) <= 0:
+                raise ValueError('uptime: upkeep of %s: nothing, "curse": true or "storm": seconds' % name)
+            self.upkeep.append(dict({k: v for k, v in how.items() if v}, name=name, group=at[0]))
+        if sum(1 for u in self.upkeep if u.get('curse')) > 1:
+            raise ValueError('uptime: upkeep of one curse only')
         self.dps = len(groups)
         self.config.setdefault(SPELLS_CAST, len(self.groups))
 
@@ -97,8 +121,51 @@ class Model:
 
     def request(self):
         """What an eval command needs on top (objective.request)."""
-        return {'config': {**self.config, **FRESH}, 'scenes': [dict(s) for s in SCENES], 'ailments': self.groups,
-                'model': {'share': self.share, 'dps': self.dps, 'config': self.config}}
+        out = {'config': {**self.config, **FRESH}, 'scenes': [dict(s) for s in SCENES], 'ailments': self.groups,
+               'model': {'share': self.share, 'dps': self.dps, 'config': self.config}}
+        if self.upkeep:
+            out['upkeep'] = [{k: u[k] for k in ('group', 'curse') if k in u} for u in self.upkeep]
+            out['model']['upkeep'] = self.upkeep
+        return out
+
+
+def period(u, k):
+    """Seconds from one cast of an upkeep skill to the next. u: its entry of the model, k: the worker's numbers."""
+    if u.get('storm'):
+        return u['storm'] + max(STORM_LINGER, k.get('Cooldown') or 0)
+    return max(k.get('Duration') or 0, k.get('Cooldown') or 0)
+
+
+def upkeep(res):
+    """What keeping the model's other skills up takes: {'time': the share of the time spent casting them, 'Mana' and
+    'Life': their cost per second, 'there': the share of the time the curse is there, 'every': {name: seconds}}. The
+    storm's own drain is not in it (storm_drain). None when the model lists none."""
+    us = (res.get('model') or {}).get('upkeep')
+    if not us:
+        return None
+    out = {'time': 0.0, 'Mana': 0.0, 'Life': 0.0, 'there': 1.0, 'every': {}}
+    for u, k in zip(us, res['upkeep']):
+        t = period(u, k)
+        if t <= 0 or not k.get('CastRate'):
+            raise ValueError('uptime: PoB gives %s no duration, cooldown or cast rate: it cannot be kept up' % u['name'])
+        out['time'] += 1 / k['CastRate'] / t
+        out['Mana'] += (k.get('ManaCost') or 0) / t
+        out['Life'] += (k.get('LifeCost') or 0) / t
+        out['every'][u['name']] = t
+        if u.get('curse'):
+            out['there'] = min(1.0, (k.get('Duration') or 0) / t)
+    out['time'] = min(out['time'], 1.0)
+    return out
+
+
+def storm_drain(res, spent):
+    """Mana per second that Mana Tempest itself takes, averaged over standing and lingering. spent: the mana and life
+    everything else spends per second."""
+    for u, k in zip((res.get('model') or {}).get('upkeep') or (), res.get('upkeep') or ()):
+        if u.get('storm'):
+            s = u['storm']
+            return (STORM_MANA * (res['groups'][0].get('Mana') or 0) * s + STORM_GROWTH * spent * s * s / 2) / period(u, k)
+    return 0.0
 
 
 def hit_rates(res, cycle):
@@ -110,6 +177,9 @@ def hit_rates(res, cycle):
         whole = t_orb + t_main
         out[0] *= t_main / whole
         out[1] = n * per_orb / whole * share[1] * res['ailments'][1].get('HitChance', 100) / 100
+    up = upkeep(res)
+    if up:
+        out[:dps] = [h * (1 - up['time']) for h in out[:dps]]
     return out
 
 
@@ -178,6 +248,11 @@ def expected(res, value, cycle):
     out = s['fresh'] * fresh + s['shocked'] * shocked + s['none'] * none
     if fresh > 0:
         out *= 1 + s['frozen'] * (frozen / fresh - 1)
+    up = upkeep(res)
+    if up:
+        out *= 1 - up['time']
+        if up['there'] < 1 and fresh > 0:
+            out *= up['there'] + (1 - up['there']) * value(res['without']) / fresh
     return out
 
 

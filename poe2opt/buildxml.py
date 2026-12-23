@@ -146,6 +146,16 @@ def set_skill_sets(xml, skill_set_id, first_gem_sets):
     return xml[:a] + body + xml[b:], found
 
 
+def disable_group(xml, skill_set_id, name):
+    """xml with the socket group whose first gem is `name` switched off in SkillSet skill_set_id: the first enabled one."""
+    a, b = skill_set_body(xml, skill_set_id)
+    for m in re.finditer(r'(<Skill\b[^>]*>)(.*?)</Skill>', xml[a:b], re.S):
+        first = re.search(r'\bnameSpec="([^"]+)"', m.group(2))
+        if first and _text(first.group(1)) == name and _attr(m.group(1), 'enabled') != 'false':
+            return xml[:a + m.start(1)] + _set_attr(m.group(1), 'enabled', 'false') + xml[a + m.end(1):]
+    raise ValueError('no enabled socket group of %s' % name)
+
+
 XML_ENT = {'&apos;': "'", '&quot;': '"'}
 
 

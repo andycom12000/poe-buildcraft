@@ -88,22 +88,33 @@ RESOURCES = ('Mana', 'Life')
 def net(res, kind='sum', resource='Mana'):
     """(regeneration - cost) per second of a resource. For the orb cycle the cost is the cycle's: the main skill's
     while it is cast, Orb of Storms' while the orbs are cast. Asked with an uptime model: averaged over the enemy's
-    conditions, as the objective is."""
-    if res.get('model'):
-        return uptime.average(res, lambda r: plain_net(r, kind, resource), cycle(res) if kind == 'orb' else None)
-    return plain_net(res, kind, resource)
+    conditions, as the objective is, and with what the model's upkeep costs."""
+    if not res.get('model'):
+        return plain_net(res, kind, resource)
+    up = uptime.upkeep(res)
+    rest = 1 - up['time'] if up else 1
+    out = uptime.average(res, lambda r: plain_net(r, kind, resource, rest), cycle(res) if kind == 'orb' else None)
+    if up:
+        out -= up[resource]
+        if resource == 'Mana':
+            out -= uptime.storm_drain(res, sum(rest * spending(res, kind, r) + up[r] for r in RESOURCES))
+    return out
 
 
-def plain_net(res, kind, resource):
-    """net under one config: the evaluation's own groups."""
+def plain_net(res, kind, resource, rest=1):
+    """net under one config: the evaluation's own groups. rest: the share of the time left for the cycle."""
+    return (res['groups'][0].get(resource + 'RegenRecovery', 0) or 0) - rest * spending(res, kind, resource)
+
+
+def spending(res, kind, resource):
+    """What the DPS skills cost per second, over the cycle for orb."""
     g = res['groups']
-    regen = g[0].get(resource + 'RegenRecovery', 0) or 0
     cost = g[0].get(resource + 'PerSecondCost', 0) or 0
     c = cycle(res) if kind == 'orb' and len(g) > 1 else None
     if c:
         _, t_orb, t_main, _ = c
         cost = (cost * t_main + (g[1].get(resource + 'PerSecondCost', 0) or 0) * t_orb) / (t_main + t_orb)
-    return regen - cost
+    return cost
 
 
 def mana_net(res, kind='sum'):
@@ -317,7 +328,11 @@ def same(a, b):
     for ra, rb in [(a, b)] + list(zip(a.get('scenes', ()), b.get('scenes', ()))):
         if not all(close(ga, gb, SAME_FIELDS) for ga, gb in zip(ra['groups'], rb['groups'])):
             return False
-    if not all(close(x, y, set(x) | set(y)) for x, y in zip(a.get('ailments', ()), b.get('ailments', ()))):
+    for k in ('ailments', 'upkeep'):
+        if not all(close(x, y, set(x) | set(y)) for x, y in zip(a.get(k, ()), b.get(k, ()))):
+            return False
+    wa, wb = a.get('without'), b.get('without')
+    if bool(wa) != bool(wb) or wa and not all(close(x, y, SAME_FIELDS) for x, y in zip(wa['groups'], wb['groups'])):
         return False
     ea, eb = a.get('extra', {}), b.get('extra', {})
     return close(ea, eb, set(ea) | set(eb))

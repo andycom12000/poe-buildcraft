@@ -472,6 +472,70 @@ class Uptime(unittest.TestCase):
         del plain['model']
         self.assertEqual(O.net(plain), 10)          # no model: the config as the build has it
 
+    def kept(self, duration=10.0, cooldown=8.0, curse=True, storm=None, **more):
+        """An answer whose model keeps a curse up (2 casts a second, 40 mana, 4 life), and a storm when asked."""
+        r = uptime_answer(shock=100)
+        for x in [r] + r['scenes']:
+            x['groups'][0].update(Mana=1000, ManaRegenRecovery=100, ManaPerSecondCost=60, LifePerSecondCost=6)
+        r['model'] = dict(r['model'], upkeep=[dict({'name': 'Weakness', 'group': 3}, **({'curse': True} if curse else {}))])
+        r['upkeep'] = [dict({'Duration': duration, 'Cooldown': cooldown, 'CastRate': 2, 'ManaCost': 40, 'LifeCost': 4}, **more)]
+        if duration < cooldown:
+            r['without'] = {'groups': [{'CombinedDPS': 60}]}
+        if storm:
+            r['model']['upkeep'].append({'name': 'Mana Tempest', 'group': 4, 'storm': storm})
+            r['upkeep'].append({'Cooldown': 1, 'CastRate': 4})
+        return r
+
+    def test_upkeep_takes_time_mana_and_life(self):
+        r = self.kept()                             # every 10 s: half a second, 40 mana, 4 life
+        self.assertEqual(uptime.period(r['model']['upkeep'][0], r['upkeep'][0]), 10)
+        self.assertAlmostEqual(O.value(r), 100 * 0.95)
+        self.assertAlmostEqual(O.net(r), 100 - 0.95 * 60 - 4)
+        self.assertAlmostEqual(O.net(r, resource='Life'), -0.95 * 6 - 0.4)
+        self.assertAlmostEqual(O.con_vector(r)['netLife'], O.net(r, resource='Life'))
+        self.assertEqual(uptime.hit_rates(r, None), [2 * 0.95])
+        plain = uptime_answer(shock=100)
+        self.assertIsNone(uptime.upkeep(plain))
+        self.assertEqual((O.value(plain), uptime.hit_rates(plain, None)), (100, [2]))
+
+    def test_a_curse_shorter_than_its_cooldown_is_gone_for_the_rest(self):
+        r = self.kept(duration=6)                   # every 8 s, there for 6: 100 with it, 60 without
+        self.assertAlmostEqual(O.value(r), (1 - 0.5 / 8) * (0.75 * 100 + 0.25 * 60))
+        near = self.kept(duration=7.999999)
+        self.assertAlmostEqual(O.value(near), O.value(self.kept(duration=8)), places=3)     # no step at the cooldown
+        self.assertGreater(O.value(self.kept(duration=7)), O.value(r))
+        self.assertAlmostEqual(O.value(self.kept(duration=6, curse=False)), 100 * (1 - 0.5 / 8))    # not a curse
+
+    def test_the_storm_drains_what_is_spent_in_it(self):
+        r = self.kept(storm=2)                      # 2 s standing, 2 lingering: cast every 4 s, a quarter second each
+        rest = 1 - 0.05 - 0.0625
+        spent = rest * 66 + 4.4
+        drain = (10 * 2 + 0.3 * spent * 2 * 2 / 2) / 4
+        self.assertAlmostEqual(uptime.storm_drain(r, spent), drain)
+        self.assertAlmostEqual(O.net(r), 100 - rest * 60 - 4 - drain)
+        self.assertEqual(uptime.storm_drain(self.kept(), 50), 0)
+
+    def test_same_sees_what_only_moves_upkeep(self):
+        self.assertTrue(O.same(self.kept(), self.kept()))
+        for change in ({'duration': 11.0}, {'cooldown': 9.0}, {'ManaCost': 41}, {'LifeCost': 5}, {'CastRate': 2.1},
+                       {'duration': 6.0}):
+            self.assertFalse(O.same(self.kept(), self.kept(**change)), change)
+
+    def test_a_model_names_its_upkeep(self):
+        names = {1: 'Spark', 2: 'Orb of Storms', 5: 'Weakness', 6: 'Mana Tempest'}
+        d = {'skills': {'Spark': 1, 'Orb of Storms': 1}}
+        self.assertNotIn('upkeep', uptime.Model(d, [1, 2], names).request())
+        ask = uptime.Model(dict(d, upkeep={'Weakness': {'curse': True}, 'Mana Tempest': {'storm': 2}}), [1, 2], names).request()
+        self.assertEqual(ask['upkeep'], [{'group': 5, 'curse': True}, {'group': 6}])
+        self.assertEqual([u['name'] for u in ask['model']['upkeep']], ['Weakness', 'Mana Tempest'])
+        for bad in ({'Spark': {}}, {'Comet': {}}, {'Weakness': {'hex': True}}, {'Mana Tempest': {'storm': 0}},
+                    {'Weakness': {'curse': True}, 'Mana Tempest': {'curse': True}}):
+            with self.assertRaises(ValueError):
+                uptime.Model(dict(d, upkeep=bad), [1, 2], names)
+        r = self.kept(CastRate=0)
+        with self.assertRaises(ValueError):
+            O.value(r)                              # cannot be cast: an error, not free
+
     def test_faster_freezing_is_worth_something(self):
         # what the build's config cannot see: a node that only adds buildup (Inescapable Cold)
         self.assertGreater(O.value(uptime_answer(freeze=1.4)), O.value(uptime_answer(freeze=1.0)))
@@ -1559,6 +1623,13 @@ class GemRules(unittest.TestCase):
         self.assertIn('skillId="SupportFr" level="1" quality="0" enabled="false"/>', xml)
         self.assertEqual(buildxml.group_gems(xml, 2), [SPARK])
         self.assertEqual(xml.count('enabled="false"'), 1)
+
+    def test_disable_group_switches_one_group_off(self):
+        xml = buildxml.disable_group(GEM_XML, 1, SPARK[0])
+        self.assertEqual(xml.count('enabled="false"') - GEM_XML.count('enabled="false"'), 1)
+        self.assertEqual(buildxml.group_gems(xml, 1), buildxml.group_gems(GEM_XML, 1))
+        with self.assertRaises(ValueError):
+            buildxml.disable_group(GEM_XML, 1, 'Comet')
 
     def test_set_gems_refuses_what_it_cannot_find(self):
         with self.assertRaises(ValueError):

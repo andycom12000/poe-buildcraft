@@ -135,6 +135,11 @@ def main(argv=None):
         c = O.cycle(s1.base) if a.objective == 'orb' else None
         shares = uptime.shares(s1.base, c)
         print('time shares: ' + ', '.join('%s %.1f%%' % (k, 100 * v) for k, v in shares.items()))
+        up = uptime.upkeep(s1.base)
+        if up:
+            print('upkeep: %.1f%% of the time casting, %.1f mana and %.1f life per second, curse there %.0f%% of the time; '
+                  'cast every %s' % (100 * up['time'], up['Mana'], up['Life'], 100 * up['there'],
+                                     ', '.join('%s %.1f s' % kv for kv in up['every'].items())))
         off = uptime.check(s1.base, c)
         if off:
             print('fixed conditions this tree does not bear out: ' + '; '.join(off))

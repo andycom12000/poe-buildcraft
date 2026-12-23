@@ -218,6 +218,8 @@ def main():
     if srch.uptime:
         cy = O.cycle(final) if a.objective == 'orb' else None
         report['shares'], report['off'] = uptime.shares(final, cy), uptime.check(final, cy)
+        if uptime.upkeep(final):
+            report['upkeep'] = uptime.upkeep(final)
         for x in report['off']:
             print('uptime model: %s' % x)
     if seeds != [1]:
