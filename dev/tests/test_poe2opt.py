@@ -15,6 +15,7 @@ import alternate  # noqa: E402
 import buildxml  # noqa: E402
 import compare  # noqa: E402
 import coverage  # noqa: E402
+import givenup  # noqa: E402
 import deliver  # noqa: E402
 import gems  # noqa: E402
 import identical  # noqa: E402
@@ -492,6 +493,7 @@ class Uptime(unittest.TestCase):
         ask = m.request()
         self.assertEqual(len(ask['scenes']), 3)
         self.assertTrue(ask['config'][uptime.SHOCKED] and not ask['config'][uptime.FROZEN])
+        self.assertEqual(ask['config'][uptime.SPELLS_CAST], 3)          # each skill of the model, cast within 8 s
         for bad in ({'skills': {'Spark': 1}}, {'skills': {'Spark': 1, 'Orb of Storms': 1, 'Comet': 1}},
                     {'skills': {'Spark': 1, 'Orb of Storms': 1}, 'config': {uptime.SHOCKED: True}},
                     {'skills': {'Spark': 1, 'Orb of Storms': 1}, 'skill': 1}, {}):
@@ -536,6 +538,37 @@ class Coverage(unittest.TestCase):
     def test_a_pin_leaves_the_list_only_when_it_is_scored(self):
         got = {1: ('scored', 1, {}), 2: ('read', 0, {}), 3: ('blind', 0, {}), 4: ('blind', 0, {})}
         self.assertEqual(coverage.pins({1, 2, 3, 9}, got), [2, 3])
+
+
+class GivenUp(unittest.TestCase):
+    def test_a_row_shows_what_differs(self):
+        fields = (('Life', 'life'), ('ChaosMaximumHitTaken', 'largest chaos hit'), ('ChainMax', 'chains'))
+        rs = givenup.rows([{'Life': 1, 'ChaosMaximumHitTaken': 1e6},
+                           {'Life': 1441, 'ChaosMaximumHitTaken': 1925}], fields)
+        self.assertEqual([r[0] for r in rs], ['life', 'largest chaos hit'])     # nobody has chains
+        text = '\n'.join(givenup.table(['guide', 'tree'], [('character', rs), ('Spark', [])]))
+        self.assertIn('immune', text)
+        self.assertNotIn('Spark', text)
+
+    def test_columns_of_files_with_like_names(self):
+        names, legend = givenup.labels(['x/guide.xml', 'x/new_p8_bare_ilpsf.xml', 'x/old_p8_bare_ilpsf.xml'])
+        self.assertEqual(len(set(names)), 3)
+        self.assertTrue(legend[2].endswith('old_p8_bare_ilpsf.xml'))
+
+    def test_what_counts_as_a_difference(self):
+        self.assertFalse(givenup.differs([1.5, 1.5, 1.501]))
+        self.assertTrue(givenup.differs([1.5, 1.5, 1.6]))
+        self.assertTrue(givenup.differs([2, None]))
+
+
+class ConfigInputs(unittest.TestCase):
+    def test_a_number_is_written_as_one(self):
+        xml = '<Config activeConfigSet="1"><ConfigSet id="1"><Input number="2" name="spells"/></ConfigSet></Config>'
+        got = buildxml.set_config(xml, {'spells': 4, 'shocked': True, 'chilled': False})
+        self.assertEqual(got.count('name="spells"'), 1)
+        self.assertIn('<Input number="4" name="spells"/>', got)
+        self.assertIn('<Input boolean="true" name="shocked"/>', got)
+        self.assertNotIn('chilled', got)
 
 
 class FakePool:

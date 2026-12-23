@@ -219,7 +219,7 @@ def set_gems(xml, skill_set_id, changes):
 
 
 def set_config(xml, settings):
-    """xml with boolean Config inputs set in the active config set: settings {input name: True/False}."""
+    """xml with Config inputs set in the active config set: settings {input name: True/False, or a number}."""
     m = re.search(r'<Config\b[^>]*?\bactiveConfigSet="(\d+)"', xml)
     sid = m.group(1) if m else '1'
     cm = re.search(r'(<ConfigSet\b[^>]*\bid="%s"[^>]*>)(.*?)(</ConfigSet>)' % sid, xml, re.S)
@@ -229,5 +229,6 @@ def set_config(xml, settings):
     for name, on in settings.items():
         body = re.sub(r'\s*<Input\b[^>]*\bname="%s"[^>]*/>' % re.escape(name), '', body)
         if on:
-            body = '\n\t\t\t<Input boolean="true" name="%s"/>' % name + body
+            kind = 'boolean="true"' if on is True else 'number="%g"' % on
+            body = '\n\t\t\t<Input %s name="%s"/>' % (kind, name) + body
     return xml[:cm.start(2)] + body + xml[cm.end(2):]

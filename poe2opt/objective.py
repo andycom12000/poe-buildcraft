@@ -40,7 +40,8 @@ RESISTS = ('FireResist', 'ColdResist', 'LightningResist')
 
 def cycle(res, orbs=None, bolts=6):
     """The orb cycle's (orbs, seconds casting orbs, seconds casting the main skill, bolts per orb), or None when either
-    skill has no cast rate."""
+    skill has no cast rate. Unleash's seals are not counted here: they come in through PoB's DPS factor, which takes Orb
+    of Storms as cast without a pause, so nodes for seal frequency can be worth too much (at most about 4%)."""
     main, orb = res['groups'][0], res['groups'][1]
     mr, orr = main.get('Speed') or 0, orb.get('Speed') or 0
     if mr <= 0 or orr <= 0:

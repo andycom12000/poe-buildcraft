@@ -17,6 +17,13 @@ States
   chill, ignite, crit  taken as the model file says (`config`); check() says when a tree's own numbers do not bear that
           out. A critical hit Recently is among them because PoB's default is none: a search then takes the nodes for
           "if you haven't dealt a Critical Hit Recently", which a build that hits several times a second never has.
+  mana flask  "if you've used a Mana Flask in the past 8 seconds" is taken as met. A full flask of the last tier holds 7
+          uses (75 charges, 10 each), 56 seconds' worth, so this is a boss fight of about a minute; the builds this
+          was written for spend more mana than they regenerate and drink anyway. The limits read it as met too. PoB
+          has one check box for this and for "during a flask's effect" (3 seconds a use); no passive has the second
+          kind for a mana flask.
+  spells  "for each different Spell you've Cast in the last eight seconds" counts the model's skills: each is taken to
+          be cast at least that often. The time to cast those that are not DPS skills is not taken off anywhere.
 What a second gives and costs (mana, life: objective.net) is averaged over the same states, so a node that regenerates
 mana "if you have Shocked an Enemy Recently" counts for the time that holds. The other limits read the first state.
 The objective: the shock states' values (each a full PoB calculation) averaged by time, times 1 + frozen share x what
@@ -46,7 +53,8 @@ FRESH = {SHOCKED: True, SHOCKED_RECENTLY: True, FROZEN: False, FROZEN_RECENTLY: 
 # on top of FRESH, in the order of the answer's `scenes`
 SCENES = ({SHOCKED_RECENTLY: False}, {SHOCKED: False, SHOCKED_RECENTLY: False}, {FROZEN: True, FROZEN_RECENTLY: True})
 CONFIG = {'conditionEnemyChilled': True, 'conditionChilledEnemyRecently': True, 'conditionIgnitedEnemyRecently': True,
-          'conditionCritRecently': True}
+          'conditionCritRecently': True, 'conditionUsingManaFlask': True}
+SPELLS_CAST = 'multiplierDifferentSpellCastPast8Sec'     # needs the engine fork's parser for these lines
 
 
 class Model:
@@ -78,6 +86,7 @@ class Model:
             self.groups.append(at[0])
             self.share.append(share)
         self.dps = len(groups)
+        self.config.setdefault(SPELLS_CAST, len(self.groups))
 
     @classmethod
     def load(cls, path, groups, summary):
