@@ -29,6 +29,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import buildxml  # noqa: E402
 import objective as O  # noqa: E402
 import uptime  # noqa: E402
 
@@ -134,6 +135,10 @@ def main(argv=None):
         with open(a.out, 'w', encoding='utf-8') as f:
             f.write(text(d))
         print('wrote', a.out)
+        if a.model:
+            left = uptime.unmodelled(buildxml.ticked(buildxml.load(a.build)), res['model']['config'])
+            if left:
+                print('on in the build\'s config and taken as always true, not in the model: %s' % ', '.join(left))
         return 0
     if a.cmd == 'default':
         d = defaults(a.objective, a.ehp, a.net_scale,

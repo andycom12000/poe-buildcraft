@@ -228,6 +228,14 @@ def set_gems(xml, skill_set_id, changes):
     return xml[:a] + body + xml[b:]
 
 
+def ticked(xml):
+    """The names of the Config inputs that are on (check boxes) in the active config set, sorted."""
+    m = re.search(r'<Config\b[^>]*?\bactiveConfigSet="(\d+)"', xml)
+    body = re.search(r'<ConfigSet\b[^>]*\bid="%s"[^>]*>(.*?)</ConfigSet>' % (m.group(1) if m else '1'), xml, re.S)
+    on = [i for i in re.findall(r'<Input\b[^>]*>', body.group(1) if body else '') if 'boolean="true"' in i]
+    return sorted(re.search(r'\bname="([^"]*)"', i).group(1) for i in on)
+
+
 def set_config(xml, settings):
     """xml with Config inputs set in the active config set: settings {input name: True/False, or a number}."""
     m = re.search(r'<Config\b[^>]*?\bactiveConfigSet="(\d+)"', xml)

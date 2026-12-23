@@ -218,11 +218,15 @@ def scene_check(build, names, model):
                 buildxml.save(tmp, buildxml.set_config(off, ask['config']))
                 full = pool.workers[1].call('reload', path=tmp.replace('\\', '/'), groups=groups)
                 out.append(('without ' + u['name'],) + gems.max_rel_diff(got['without'], full))
-        if kept:
-            buildxml.save(tmp, buildxml.set_config(xml, ask['config']))
-            full = pool.workers[1].call('reload', path=tmp.replace('\\', '/'), groups=[u['group'] for u in kept])
-            out.append(('upkeep: ' + ', '.join(u['name'] for u in kept),)
-                       + gems.max_rel_diff({'groups': got['upkeep']}, full))
+        buildxml.save(tmp, buildxml.set_config(xml, ask['config']))
+        full = pool.workers[1].call('reload', path=tmp.replace('\\', '/'), groups=groups, ailments=ask['ailments'],
+                                    upkeep=ask['upkeep'])
+        for k in ('ailments', 'upkeep'):
+            if got.get(k):
+                same_fields = all(set(x) == set(y) for x, y in zip(got[k], full[k])) and len(got[k]) == len(full[k])
+                out.append(('%s (%s)' % (k, ', '.join(sorted(set().union(*got[k])))),)
+                           + (gems.max_rel_diff({'groups': got[k]}, {'groups': full[k]}) if same_fields
+                              else (float('inf'), 'fields')))
     os.remove(tmp)
     return out
 

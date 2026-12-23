@@ -213,5 +213,45 @@ class EngineGems(unittest.TestCase):
             self.assertEqual(G.max_rel_diff(fast, full), (0.0, None), c['name'])
 
 
+@unittest.skipUnless(READY, 'no engine or fixtures configured')
+class EngineUptime(EngineGems):
+    """An eval asked with an uptime model (uptime.py): it leaves no trace, and a curse switched off is PoB's own."""
+    test_candidates = test_gem_swaps_leave_no_trace = test_fast_swap_matches_the_written_file = None
+
+    def setUp(self):
+        import uptime
+        s = self.w.load(self.path)
+        model = uptime.Model({'skills': {'Spark': 1, 'Orb of Storms': 1, 'Firestorm': 0.25}, 'upkeep': {
+            'Elemental Weakness': {'curse': True}, 'Firestorm': {}, 'Mana Tempest': {'storm': 2}}}, self.groups,
+            {g['index']: g['name'] for g in s['groups'] if g['enabled']})
+        self.curse = model.upkeep[0]
+        self.ask = model.request()
+        self.ask['upkeep'] = [dict(u, always=True) for u in self.ask['upkeep']]
+
+    def asked(self, **more):
+        r = self.w.call('eval', add=[], remove=[], groups=self.groups, ehp=True, **dict(self.ask, **more))
+        r.pop('ms', None)
+        return r
+
+    def test_it_leaves_no_trace(self):
+        plain, first = self.ev(), self.asked()
+        self.assertEqual(self.ev(), plain)
+        self.assertEqual(self.asked(), first)
+        with self.assertRaises(Exception):          # stops half way: after the config and the curse were changed
+            self.asked(upkeep=self.ask['upkeep'][:1] * 2)
+        self.assertEqual(self.ev(), plain)
+        self.assertEqual(self.asked(), first)
+
+    def test_without_the_curse_is_the_file_without_it(self):
+        r = self.asked()
+        self.assertLess(r['without']['groups'][0]['CombinedDPS'], r['groups'][0]['CombinedDPS'])
+        xml = buildxml.load(self.path)
+        out = os.path.join(CFG['work'], 'test_uptime.xml')
+        off = buildxml.disable_group(xml, buildxml.active(xml, 'Skills', 'activeSkillSet') or 1, self.curse['name'])
+        buildxml.save(out, buildxml.set_config(off, self.ask['config']))
+        full = self.w.call('reload', path=out.replace('\\', '/'), groups=self.groups)
+        self.assertEqual(G.max_rel_diff(r['without'], full), (0.0, None))
+
+
 if __name__ == '__main__':
     unittest.main()

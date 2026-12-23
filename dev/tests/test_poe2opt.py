@@ -2,6 +2,7 @@
 and support gems), the tools that check results (identical.py, compare.py), deliver.py, the statistics of
 linearity.py, suite.py's table, gems.py's rules for which supports may go where, alternate.py's tree test and
 plan.py's model (its solver tests need scipy, which CI does not install: they are skipped without it)."""
+import copy
 import json
 import os
 import sys
@@ -536,6 +537,80 @@ class Uptime(unittest.TestCase):
         with self.assertRaises(ValueError):
             O.value(r)                              # cannot be cast: an error, not free
 
+    def test_the_scenes_are_the_states(self):
+        shocked, none, frozen = [dict(uptime.FRESH, **s) for s in uptime.SCENES]
+        S, R, F, FR = uptime.SHOCKED, uptime.SHOCKED_RECENTLY, uptime.FROZEN, uptime.FROZEN_RECENTLY
+        self.assertEqual(shocked, {S: True, R: False, F: False, FR: False})
+        self.assertEqual(none, {S: False, R: False, F: False, FR: False})       # nothing for free when never shocked
+        self.assertEqual(frozen, {S: True, R: True, F: True, FR: True})
+
+    def test_the_whole_cycle_by_hand(self):
+        # main 2 casts/s, orbs 1/s, one orb: 1 s casting it, 3 s of the main skill, 6 bolts; the curse takes half a
+        # second every 10; the third skill hits all the time
+        def groups(main, orb):
+            return {'groups': [{'CombinedDPS': main, 'Speed': 2, 'ManaPerSecondCost': 40, 'ManaRegenRecovery': 30},
+                               {'CombinedDPS': orb, 'Speed': 1, 'ManaPerSecondCost': 80, 'Duration': 8}]}
+        r = dict(groups(100, 60), scenes=[groups(100, 60), groups(50, 30), groups(200, 120)],
+                 model={'share': [1, 0.5, 0.25], 'dps': 2, 'config': uptime.CONFIG,
+                        'upkeep': [{'name': 'Weakness', 'group': 3, 'curse': True}]},
+                 ailments=[{'HitRate': 2, 'ShockChance': 0}, {'HitRate': 1, 'ShockChance': 100}, {'HitRate': 4}],
+                 upkeep=[{'Duration': 10, 'Cooldown': 8, 'CastRate': 2, 'ManaCost': 40}])
+        rates = uptime.hit_rates(r, O.cycle(r))
+        for got, want in zip(rates, (2 * 0.75 * 0.95, 6 / 4 * 0.5 * 0.95, 1.0)):
+            self.assertAlmostEqual(got, want)       # the upkeep takes nothing from the third skill
+        # the orb's bolts always shock and come more than once in 4 s: always freshly shocked
+        self.assertAlmostEqual(O.value(r, 'orb'), (100 * 3 + 6 * 60) / 4 * 0.95)
+        self.assertAlmostEqual(O.net(r, 'orb'), 30 - 0.95 * (40 * 3 + 80) / 4 - 4)
+
+    def test_how_long_a_shock_and_a_freeze_last(self):
+        self.assertGreater(uptime.shares(uptime_answer(ShockDuration=16), None)['shocked'],
+                           uptime.shares(uptime_answer(), None)['shocked'])
+        self.assertGreater(uptime.shares(uptime_answer(freeze=2, FreezeDurationMod=1.5), None)['frozen'],
+                           uptime.shares(uptime_answer(freeze=2), None)['frozen'])
+
+    def test_same_sees_every_part_of_an_answer(self):
+        base = self.kept(duration=6)
+        base['extra'] = {'ChaosMaximumHitTaken': 900}
+        def changed(path, v):
+            r = copy.deepcopy(base)
+            at = r
+            for k in path[:-1]:
+                at = at[k]
+            at[path[-1]] = v
+            return r
+        self.assertTrue(O.same(base, copy.deepcopy(base)))
+        for path in (('scenes', 1, 'groups', 0, 'CombinedDPS'), ('without', 'groups', 0, 'CombinedDPS'),
+                     ('extra', 'ChaosMaximumHitTaken'), ('groups', 0, 'LifeRegenRecovery'),
+                     ('groups', 0, 'LifePerSecondCost'), ('groups', 0, 'ReqInt'), ('ailments', 0, 'CritChance')):
+            self.assertFalse(O.same(base, changed(path, 7)), path)
+
+    def test_a_storm_that_ends_before_its_cooldown_is_refused(self):
+        r = self.kept(storm=2)
+        r['upkeep'][1]['Cooldown'] = 3
+        with self.assertRaises(ValueError):
+            O.value(r)
+
+    def test_the_search_asks_for_what_the_objective_reads(self):
+        asked = []
+
+        class Pool(FakePool):
+            def map(self, items):
+                asked.extend(q for _, q in items)
+                out = super().map(items)
+                for r in out:
+                    r.update(extra={'ChaosMaximumHitTaken': 900}, model=model.request()['model'],
+                             ailments=[{'HitRate': 1, 'ShockChance': 100}],
+                             scenes=[{'groups': r['groups']} for _ in uptime.SCENES])
+                return out
+        model = uptime.Model({'skills': {'Spark': 1}}, [1], {1: 'Spark'})
+        lim = O.Limits.from_dict(dict(O.Limits(LIMITS_BASE).as_dict(), floors={'ChaosMaximumHitTaken': 800}))
+        search.Search(Pool({1: 0, 2: 0}, {}), T.Tree(SEARCH_NODES, 1), {1: 0, 2: 0}, {}, [1], 'sum', 1.0, 10, 3,
+                      {'shared': 9}, log=lambda *_: None, limits=lim, model=model)
+        self.assertTrue(asked)
+        for q in asked:
+            self.assertEqual((q['extra'], q['scenes'], q['ailments'], q['config'][uptime.SPELLS_CAST]),
+                             (['ChaosMaximumHitTaken'], list(uptime.SCENES), [1], 1))
+
     def test_faster_freezing_is_worth_something(self):
         # what the build's config cannot see: a node that only adds buildup (Inescapable Cold)
         self.assertGreater(O.value(uptime_answer(freeze=1.4)), O.value(uptime_answer(freeze=1.0)))
@@ -571,6 +646,10 @@ class Uptime(unittest.TestCase):
                          ['ignited recently 0% of the time, taken as always'])
         rare = uptime_answer(ChillChanceOnHit=100, IgniteChancePerHit=100, CritChance=5)     # 8 hits in 4 s
         self.assertEqual(uptime.check(rare, None), ['crit recently 34% of the time, taken as always'])
+        both['model']['config'] = {k: v for k, v in uptime.CONFIG.items() if k != 'conditionCritRecently'}
+        self.assertEqual(uptime.check(both, None), [])              # 8 hits at 30% in 4 s: it holds anyway
+        rare['model']['config'] = both['model']['config']
+        self.assertEqual(uptime.check(rare, None), ["crit recently 34% of the time, left to the build's config"])
         both['model']['config'] = dict(uptime.CONFIG, conditionEnemyChilled=False)
         self.assertEqual(uptime.check(both, None), ['chilled 100% of the time, taken as never'])
 
@@ -633,6 +712,15 @@ class ConfigInputs(unittest.TestCase):
         self.assertIn('<Input number="4" name="spells"/>', got)
         self.assertIn('<Input boolean="true" name="shocked"/>', got)
         self.assertNotIn('chilled', got)
+
+    def test_conditions_the_model_leaves_alone_are_listed(self):
+        xml = ('<Config activeConfigSet="2"><ConfigSet id="1"><Input boolean="true" name="other"/></ConfigSet>'
+               '<ConfigSet id="2"><Input boolean="true" name="conditionInfusionConsumedRecently"/>'
+               '<Input boolean="true" name="conditionEnemyChilled"/><Input boolean="true" name="conditionEnemyShocked"/>'
+               '<Input boolean="false" name="off"/><Input number="4" name="n"/></ConfigSet></Config>')
+        on = buildxml.ticked(xml)
+        self.assertEqual(on, ['conditionEnemyChilled', 'conditionEnemyShocked', 'conditionInfusionConsumedRecently'])
+        self.assertEqual(uptime.unmodelled(on, uptime.CONFIG), ['conditionInfusionConsumedRecently'])
 
 
 class FakePool:
@@ -1750,6 +1838,16 @@ class PlanModel(unittest.TestCase):
         self.assertAlmostEqual(m.rows[k][1], lo + (cvec['TotalEHP'] - (least - 1)))
         # a row PoB finds kept is left alone
         self.assertEqual(plan.tighten(m, meta, [(x, cvec)]), 0)
+
+    def test_a_floor_is_a_row_of_the_plan(self):
+        lim = O.Limits.from_dict(dict(PLAN_LIMITS.as_dict(), floors={'ChaosMaximumHitTaken': 800}))
+        cvec = dict(O.con_vector(PLAN_BASE), ChaosMaximumHitTaken=900)
+        zero = {f: 0.0 for f in cvec}
+        _, meta = plan.plan_model(T.Tree(SEARCH_NODES, 1), {1: 0, 2: 0, 3: 0, 4: 0}, {}, 4, cvec, lim, {'shared': 3},
+                                  [0], set(), lambda i, md, o: (PLAN_VALUES.get(i, 0), dict(zero, ChaosMaximumHitTaken=5.0)),
+                                  lambda i: (-PLAN_VALUES.get(i, 0), dict(zero, ChaosMaximumHitTaken=-5.0)), 2, 3)
+        rows = [r for r in meta['con_rows'] if r[1] == [('ChaosMaximumHitTaken', 1)]]
+        self.assertEqual([r[2] for r in rows], [800])
 
     def test_dead_ends_are_left_out(self):
         t = T.Tree(SEARCH_NODES, 1)

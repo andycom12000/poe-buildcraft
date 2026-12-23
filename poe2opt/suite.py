@@ -504,8 +504,8 @@ def main():
            'edits': a.edits, 'restarts': a.restarts, 'workers': a.workers,
            'timing': {'before': before, 'after': after, 'valid': before == 0 and after == 0},
            'search_seconds': round(search_seconds, 1), 'checks': checks, 'runs': runs}
-    case_files = {c['name']: {k: c[k] for k in ('keep', 'limits') if c.get(k)} for c in cases
-                  if c.get('keep') or c.get('limits')}
+    case_files = {c['name']: {k: c[k] for k in ('keep', 'limits', 'model') if c.get(k)} for c in cases
+                  if c.get('keep') or c.get('limits') or c.get('model')}
     if case_files:
         doc['case_files'] = case_files
     if bare_splits:

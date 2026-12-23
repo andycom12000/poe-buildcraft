@@ -23,7 +23,8 @@ States
           has one check box for this and for "during a flask's effect" (3 seconds a use); no passive has the second
           kind for a mana flask.
   spells  "for each different Spell you've Cast in the last eight seconds" counts the model's skills: each is taken to
-          be cast at least that often.
+          be cast at least that often. It is a fixed number, not worked out from `upkeep`: Mana Tempest and a curse are
+          spells too and are left out, and a Firestorm that lasts longer than 8 seconds still counts.
 Upkeep (the model file's `upkeep`): the skills that are not in the cycle but that the numbers above take as there, such
 as a curse or Firestorm. Each is cast again when it has run out and its cooldown is over, every max(duration, cooldown):
   time    the casts take their time from the cycle, so its damage, its hits and what it spends shrink by that share.
@@ -33,7 +34,8 @@ as a curse or Firestorm. Each is cast again when it has run out and its cooldown
   Mana Tempest  costs 1% of maximum mana a second, and 30% of the mana and life spent inside it are added to that for as
           long as it stands (the gem's text; players report the same), so it is left and cast again: it stands for the
           model's `storm` seconds, and its effects linger for 2 more. PoB counts neither its cost nor the lingering.
-Without `upkeep` nothing is taken off for casting other skills.
+Not counted: switching weapon sets to cast one (PoB's base is a quarter of a second each way), the same for the build
+and the trees compared with it. Without `upkeep` nothing is taken off for casting other skills.
 What a second gives and costs (mana, life: objective.net) is averaged over the same states, so a node that regenerates
 mana "if you have Shocked an Enemy Recently" counts for the time that holds. The other limits read the first state.
 The objective: the shock states' values (each a full PoB calculation) averaged by time, times 1 + frozen share x what
@@ -132,7 +134,9 @@ class Model:
 def period(u, k):
     """Seconds from one cast of an upkeep skill to the next. u: its entry of the model, k: the worker's numbers."""
     if u.get('storm'):
-        return u['storm'] + max(STORM_LINGER, k.get('Cooldown') or 0)
+        if (k.get('Cooldown') or 0) > STORM_LINGER:
+            raise ValueError('uptime: the storm is gone before its cooldown is over, which the model does not count')
+        return u['storm'] + STORM_LINGER
     return max(k.get('Duration') or 0, k.get('Cooldown') or 0)
 
 
@@ -256,6 +260,12 @@ def expected(res, value, cycle):
     return out
 
 
+def unmodelled(ticked, config):
+    """The Config inputs a build has on (buildxml.ticked) that the model leaves as they are: true in every scene, for
+    the build and for every tree, with nothing here to say whether they hold."""
+    return [v for v in ticked if v not in FRESH and v not in config]
+
+
 FIXED = (('chilled', 'conditionEnemyChilled', 'ChillChanceOnHit', 'ChillDuration'),
          ('chilled recently', 'conditionChilledEnemyRecently', 'ChillChanceOnHit', None),
          ('ignited recently', 'conditionIgnitedEnemyRecently', 'IgniteChancePerHit', None),
@@ -269,7 +279,11 @@ def check(res, cycle, least=0.9):
     for name, var, key, dur in FIXED:
         t = [(a.get(dur) if dur else None) or RECENTLY for a in ail]
         p = seen_within(rates, [a.get(key) or 0 for a in ail], t)
-        on = config.get(var, False)
+        if var not in config:
+            if p < least:
+                out.append('%s %.0f%% of the time, left to the build\'s config' % (name, 100 * p))
+            continue
+        on = config[var]
         if (p < least) if on else (p > 1 - least):
             out.append('%s %.0f%% of the time, taken as %s' % (name, 100 * p, 'always' if on else 'never'))
     return out

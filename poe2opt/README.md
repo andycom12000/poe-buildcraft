@@ -35,7 +35,7 @@
 | `lint.py` | 檢查一棵樹：連通、點數、keystone 不能放武器組、屬性點有沒有選屬性、PoB 解析不了的點；最後由 PoB 自己載入一次，兩邊結果必須一致 |
 | `fixtures.py` | 從多頁的攻略檔切出單頁測資、補昇華點、把指定技能改成只勾第 2 組、打開 Config 的勾選項；`compare` 把幾個結果加成新的天賦頁，方便在 PoB 裡切換比較 |
 | `objective.py` | 目標函數（`sum`：PoB 的 DPS 直接相加；`orb`：Orb of Storms 的球循環模型）和限制條件（EHP、屬性需求、精魂、抗性、法力；限制檔可以再加其他數字的下限，例如最多承受多大的一下混沌傷害）。評估時附了 `uptime.py` 的模型，目標就是各種敵人狀態的時間平均 |
-| `uptime.py` | 敵人有多少時間處於感電、冰凍：用樹自己的機率、累積和每秒擊數算，取代 build Config 的勾選；同一棵樹在幾種 Config 下各算一次再按時間平均。模型檔列出打得到敵人的技能和命中比例；`upkeep` 列出要一直重放的技能（詛咒、Firestorm、Mana Tempest 等），扣掉重放的施法時間、魔力和生命，詛咒接不上時按在場時間平均。`suite.py`（測資的 `model`）、`optimize.py --model`、`coverage.py --model` 會用 |
+| `uptime.py` | 敵人有多少時間處於感電、冰凍：用樹自己的機率、累積和每秒擊數算，取代 build Config 的勾選；同一棵樹在幾種 Config 下各算一次再按時間平均。模型檔列出打得到敵人的技能和命中比例；`upkeep` 列出要一直重放的技能（詛咒、Firestorm、Mana Tempest 等），扣掉重放的施法時間、魔力和生命，詛咒接不上時按在場時間平均。沒算切換武器組的時間；build 的 Config 裡勾著、模型沒管的條件照樣當成一直成立，`limits.py write --model` 會列出來。`suite.py`（測資的 `model`）、`optimize.py --model`、`coverage.py --model` 會用 |
 | `coverage.py` | build 的每個點，評估有沒有給分：拿掉一個點，看目標或限制的數字變不變；分成有分、倒扣、只動到沒在看的數字、完全沒變。給 `--limits`、`--model` 時列出改評估前後的差別。評估改得好不好看這個，不看目標變高 |
 | `givenup.py` | 一棵樹和攻略相比放棄了什麼：回復、暈眩門檻、最多承受多大的一下、移動速度，和每個技能的範圍、持續時間、連鎖。只並排列出，不換算成傷害，也不當限制；`--coverage` 給 `coverage.py` 的輸出時，列出攻略裡沒有分數的點各棵樹有沒有點 |
 | `search.py` | 搜尋共用的部分（經 worker pool 評估並快取、限制條件、釘住的點、退點預算）和第一版搜尋 v1：每步逐一用 PoB 評估路徑加退點 |

@@ -34,8 +34,9 @@
 --   gems   {groups}                       the socket groups and their gems; for the groups asked, every support
 --                                         PoB lets support one of their active skills, with its stats no stat map knows
 --                                         and the build's config inputs that only it reads
---   full   {groups}                       the GUI's own full calculation of the loaded build, once per group
---   reload {path, groups}                 load, then full: one round trip for a fidelity check
+--   full   {groups, ailments, upkeep}     the GUI's own full calculation of the loaded build, once per group; ailments
+--                                         and upkeep as in eval, from the same calculation
+--   reload {path, groups, ...}            load, then full: one round trip for a fidelity check
 --   check  {}                             PoB's own view of the loaded tree: point counts, nodes it cannot reach
 --   keys   {group, pattern}               output fields whose name matches a Lua pattern (exploration)
 --   quit   {}
@@ -527,12 +528,23 @@ end
 local function fullCalc(cmd)
 	local res = { groups = { } }
 	local keep = build.mainSocketGroup
-	for i, g in ipairs(cmd.groups or { build.mainSocketGroup }) do
+	local function calc(g)
 		build.mainSocketGroup = g
 		build.buildFlag = true
 		runCallback("OnFrame")
-		res.groups[i] = pick(build.calcsTab.mainOutput)
+		return build.calcsTab.mainOutput
+	end
+	for i, g in ipairs(cmd.groups or { build.mainSocketGroup }) do
+		res.groups[i] = pick(calc(g))
 		skillInfo(build.calcsTab.mainEnv, res.groups[i])
+	end
+	for i, g in ipairs(cmd.ailments or { }) do
+		res.ailments = res.ailments or { }
+		res.ailments[i] = ailmentInfo(calc(g))
+	end
+	for i, u in ipairs(cmd.upkeep or { }) do
+		res.upkeep = res.upkeep or { }
+		res.upkeep[i] = upkeepInfo(calc(u.group))
 	end
 	build.mainSocketGroup = keep
 	return res

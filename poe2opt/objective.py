@@ -316,7 +316,8 @@ def con_vector(res, kind='sum'):
 
 
 SAME_FIELDS = ('CombinedDPS', 'TotalEHP', 'Life', 'EnergyShield', 'Mana', 'ManaRegenRecovery', 'ManaPerSecondCost',
-               'SpiritUnreserved', 'Str', 'Dex', 'Int', 'FireResist', 'ColdResist', 'LightningResist', 'ChaosResist',
+               'LifeRegenRecovery', 'LifePerSecondCost', 'SpiritUnreserved', 'Str', 'Dex', 'Int', 'ReqStr', 'ReqDex',
+               'ReqInt', 'FireResist', 'ColdResist', 'LightningResist', 'ChaosResist',
                'Armour', 'Evasion', 'Speed', 'CritChance', 'LimitExtra', 'Duration')
 
 

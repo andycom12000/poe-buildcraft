@@ -356,7 +356,7 @@ def main():
     with E.Worker(cfg, log_name='gems_check.log') as w:
         reload = w.call('reload', path=path.replace('\\', '/'), groups=groups)
     diff, field = max_rel_diff(final, reload)
-    broken = s.limits.broken(reload)
+    broken = s.limits.broken(final)     # the reload has no floors or scenes; diff says whether it is the same
 
     value = s.value(final)
     mana = {'net_base': O.net(s.base, a.objective, 'Mana'), 'net_final': O.net(final, a.objective, 'Mana'),

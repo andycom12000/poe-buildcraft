@@ -218,7 +218,7 @@ def main():
         found, _ = L.lint_file(w, tr, file, path, limits=pool_limits)
         reload = w.call('reload', path=file.replace('\\', '/'), groups=groups)
     diff, field = G.max_rel_diff(final, reload)
-    broken = alt.limits.broken(reload)
+    broken = alt.limits.broken(final)   # the reload has no floors or scenes; diff says whether it is the same
     errs = [f for f in found if f[0] == L.ERROR]
     value = alt.value(final)
     changed = G.group_changes(alt.orig, alt.gem_state)
